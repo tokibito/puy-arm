@@ -37,6 +37,8 @@ puy-arm --stats puy run tests/programs/calc.pas    # 終わりに命令数と速
 | 場所 | 内容 |
 | --- | --- |
 | `src/Arm/Cpu.pas` | レジスターと命令(整数、分岐、ロードとストア、浮動小数点、NEON) |
+| `src/Arm/Loop.tmpl`、`Loop.weights` | 命令ループの元(操作の本体と、実行の頻度) |
+| `tools/genloop.pas` | 命令ループの生成。`scripts/tune-loop.sh` で頻度を測り直す |
 | `src/Arm/Memory.pas` | 4 GiB のアドレス空間。触れたページだけがメモリーを使う |
 | `src/Arm/Elf.pas` | 実行ファイルの配置と、最初のスタック |
 | `src/Arm/Process.pas` | スレッド、ファイル記述子、システムコール |

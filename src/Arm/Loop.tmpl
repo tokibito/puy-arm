@@ -1,0 +1,353 @@
+# The instruction loop, one section per operation. tools/genloop.pas turns this file into the loop
+# of src/Arm/Cpu.pas: it numbers the operations and writes the tree of comparisons that finds the
+# body of each (DECISIONS.md D-11).
+#
+#   @op NAME        the body follows; Loop.weights says how often each runs
+#   {D} {N} {M}     the numbers of the registers the decoder put into the operation
+#   {IMM}           its signed 32-bit immediate
+#   {JUMP}          goes {IMM} instructions on from this one, and ends the body
+#   {NEXT}          goes on with the next instruction; it also ends each body that does not end
+#                   with a statement of its own to leave
+#   {ADDRESS}       declares A = {N} + {IMM}
+#   {WORD}          the 64-bit word of the memory that A is in
+#   {SLOW}          the general code for the instruction, whose word is in the operation
+#   {REDO}          the same for an operation that does not hold the word
+#
+# In the bodies Op is the operation, I the index of the next instruction in the page and K + I the
+# number of instructions so far. A page without memory raises ERangeError: the loop catches it and
+# runs the instruction with the general code.
+
+@op ADDXI
+X[{D}] := X[{N}] + {IMM};
+@op ADDWI
+X[{D}] := (X[{N}] + {IMM}) and Low32;
+@op SET
+X[{D}] := {IMM};
+@op MOVX
+X[{D}] := X[{M}];
+@op MOVW
+X[{D}] := X[{M}] and Low32;
+@op ADDX
+X[{D}] := X[{N}] + X[{M}];
+@op SUBX
+X[{D}] := X[{N}] - X[{M}];
+@op ADDW
+X[{D}] := (X[{N}] + X[{M}]) and Low32;
+@op SUBW
+X[{D}] := (X[{N}] - X[{M}]) and Low32;
+@op ADDXL
+X[{D}] := X[{N}] + (X[{M}] shl {IMM});
+@op ANDX
+X[{D}] := X[{N}] and X[{M}];
+@op ORRX
+X[{D}] := X[{N}] or X[{M}];
+@op EORX
+X[{D}] := X[{N}] xor X[{M}];
+@op ANDW
+X[{D}] := X[{N}] and X[{M}] and Low32;
+@op ORRW
+X[{D}] := (X[{N}] or X[{M}]) and Low32;
+@op EORW
+X[{D}] := (X[{N}] xor X[{M}]) and Low32;
+@op ANDXI
+X[{D}] := X[{N}] and {IMM};
+@op ANDWI
+X[{D}] := X[{N}] and {IMM} and Low32;
+@op ANDSXI
+Left := X[{N}] and {IMM};
+Right := 0;
+Kind := KindLogic;
+X[{D}] := Left;
+@op ANDSWI
+Left := Int64(Integer(X[{N}] and {IMM}));
+Right := 0;
+Kind := KindLogic;
+X[{D}] := Left and Low32;
+@op ANDSX
+Left := X[{N}] and X[{M}];
+Right := 0;
+Kind := KindLogic;
+X[{D}] := Left;
+@op ANDSW
+Left := Int64(Integer(X[{N}] and X[{M}]));
+Right := 0;
+Kind := KindLogic;
+X[{D}] := Left and Low32;
+@op CMPXI
+Left := X[{N}];
+Right := {IMM};
+Kind := KindWide;
+@op CMPWI
+Left := Int64(Integer(X[{N}]));
+Right := {IMM};
+Kind := KindNarrow;
+@op SUBSXI
+Left := X[{N}];
+Right := {IMM};
+Kind := KindWide;
+X[{D}] := Left - Right;
+@op SUBSWI
+Left := Int64(Integer(X[{N}]));
+Right := {IMM};
+Kind := KindNarrow;
+X[{D}] := (Left - Right) and Low32;
+@op CMPX
+Left := X[{N}];
+Right := X[{M}];
+Kind := KindWide;
+@op CMPW
+Left := Int64(Integer(X[{N}]));
+Right := Int64(Integer(X[{M}]));
+Kind := KindNarrow;
+@op SUBSX
+Left := X[{N}];
+Right := X[{M}];
+Kind := KindWide;
+X[{D}] := Left - Right;
+@op SUBSW
+Left := Int64(Integer(X[{N}]));
+Right := Int64(Integer(X[{M}]));
+Kind := KindNarrow;
+X[{D}] := (Left - Right) and Low32;
+@op UBFX
+# LSR, UBFX, UXTB, UXTH: {M} is the shift, the immediate the width
+X[{D}] := (X[{N}] shr ({M})) and ((Int64(1) shl {IMM}) - 1);
+@op LSLXI
+X[{D}] := X[{N}] shl {IMM};
+@op LSLWI
+X[{D}] := (X[{N}] shl {IMM}) and Low32;
+@op SXTW
+X[{D}] := Int64(Integer(X[{N}]));
+@op MADDX
+# The immediate is the number of the addend
+X[{D}] := X[{IMM}] + X[{N}] * X[{M}];
+@op CSELX
+if Holds({IMM}, Kind, Left, Right) then
+  X[{D}] := X[{N}]
+else
+  X[{D}] := X[{M}];
+@op CSELW
+if Holds({IMM}, Kind, Left, Right) then
+  X[{D}] := X[{N}] and Low32
+else
+  X[{D}] := X[{M}] and Low32;
+@op CSINCW
+if Holds({IMM}, Kind, Left, Right) then
+  X[{D}] := X[{N}] and Low32
+else
+  X[{D}] := (X[{M}] + 1) and Low32;
+
+@op LDRX
+{ADDRESS}
+if A and 7 = 0 then
+begin
+  X[{D}] := {WORD};
+  {NEXT}
+end;
+X[{D}] := FMemory.Load64(A);
+@op LDRW
+{ADDRESS}
+if A and 3 = 0 then
+begin
+  X[{D}] := ({WORD} shr ((A and 4) shl 3)) and Low32;
+  {NEXT}
+end;
+X[{D}] := FMemory.Load32(A);
+@op LDRH
+{ADDRESS}
+if A and 1 = 0 then
+begin
+  X[{D}] := ({WORD} shr ((A and 6) shl 3)) and $FFFF;
+  {NEXT}
+end;
+X[{D}] := FMemory.Load16(A);
+@op LDRB
+{ADDRESS}
+X[{D}] := ({WORD} shr ((A and 7) shl 3)) and 255;
+@op LDRBR
+var A := X[{N}] + X[{M}];
+X[{D}] := ({WORD} shr ((A and 7) shl 3)) and 255;
+@op LDRXR
+var A := X[{N}] + (X[{M}] shl {IMM});
+if A and 7 = 0 then
+begin
+  X[{D}] := {WORD};
+  {NEXT}
+end;
+X[{D}] := FMemory.Load64(A);
+@op STRX
+{ADDRESS}
+if A and 7 = 0 then
+begin
+  {WORD} := X[{D}];
+  {NEXT}
+end;
+FMemory.Store64(A, X[{D}]);
+@op STRW
+{ADDRESS}
+FMemory.Store32(A, X[{D}]);
+@op STRH
+{ADDRESS}
+FMemory.Store16(A, X[{D}]);
+@op STRB
+{ADDRESS}
+FMemory.Store8(A, X[{D}]);
+@op LDPX
+{ADDRESS}
+if (A and 7 = 0) and (A and 4095 <> 4088) then
+begin
+  var P := Pages[A shr 12];
+  var At := (A and 4095) shr 3;
+  X[{D}] := P[At];
+  X[{M}] := P[At + 1];
+  {NEXT}
+end;
+{REDO}
+@op LDPXPOST
+var A := X[{N}];
+if (A and 7 = 0) and (A and 4095 <> 4088) then
+begin
+  var P := Pages[A shr 12];
+  var At := (A and 4095) shr 3;
+  X[{D}] := P[At];
+  X[{M}] := P[At + 1];
+  X[{N}] := A + {IMM};
+  {NEXT}
+end;
+{REDO}
+@op STPX
+{ADDRESS}
+if (A and 7 = 0) and (A and 4095 <> 4088) then
+begin
+  var P := Pages[A shr 12];
+  var At := (A and 4095) shr 3;
+  P[At] := X[{D}];
+  P[At + 1] := X[{M}];
+  {NEXT}
+end;
+{REDO}
+@op STPXPRE
+{ADDRESS}
+if (A and 7 = 0) and (A and 4095 <> 4088) then
+begin
+  var P := Pages[A shr 12];
+  var At := (A and 4095) shr 3;
+  P[At] := X[{D}];
+  P[At + 1] := X[{M}];
+  X[{N}] := A;
+  {NEXT}
+end;
+{REDO}
+
+@op B
+{JUMP}
+@op BL
+X[30] := Base + (I shl 2);
+{JUMP}
+@op BR
+# BR, RET
+var T := X[{N}];
+if (T and -4096 <> Base) or (K + I >= Limit) then
+begin
+  Target := T;
+  Break;
+end;
+var J := (T and 4095) shr 2;
+K := K + I - J;
+I := J;
+@op BLR
+Target := X[{N}];
+X[30] := Base + (I shl 2);
+Break;
+@op CBZX
+if X[{N}] = 0 then
+begin
+  {JUMP}
+end;
+@op CBNZX
+if X[{N}] <> 0 then
+begin
+  {JUMP}
+end;
+@op CBZW
+if X[{N}] and Low32 = 0 then
+begin
+  {JUMP}
+end;
+@op CBNZW
+if X[{N}] and Low32 <> 0 then
+begin
+  {JUMP}
+end;
+@op TBZ
+if (X[{N}] shr ({M})) and 1 = 0 then
+begin
+  {JUMP}
+end;
+@op TBNZ
+if (X[{N}] shr ({M})) and 1 <> 0 then
+begin
+  {JUMP}
+end;
+@op BEQ
+if Kind <> KindFlags then
+begin
+  if Left <> Right then
+  begin
+    {NEXT}
+  end;
+end
+else if Flags and 4 = 0 then
+begin
+  {NEXT}
+end;
+{JUMP}
+@op BNE
+if Kind <> KindFlags then
+begin
+  if Left = Right then
+  begin
+    {NEXT}
+  end;
+end
+else if Flags and 4 <> 0 then
+begin
+  {NEXT}
+end;
+{JUMP}
+@op BCOND
+if Holds({M}, Kind, Left, Right) then
+begin
+  {JUMP}
+end;
+@op NOP
+{NEXT}
+@op MRSTP
+X[{D}] := ThreadPointer;
+@op SVC
+IsCall := True;
+Break;
+@op PAGEEND
+# Not an instruction: what is behind the last one of the page
+I := 1024;
+Break;
+@op SLOW
+{SLOW}
+@op SLOWF
+# It reads or sets the flags
+if Kind <> KindFlags then
+begin
+  MakeFlags(Kind, Left, Right);
+  Kind := KindFlags;
+end;
+{SLOW}
+@op SLOWB
+# It sets PC
+PC := Base + (I shl 2) - 4;
+Branch(Op and Low32);
+Target := PC;
+Break;
+@op UNDECODED
+PC := Base + (I shl 2) - 4;
+Code[I - 1] := Decode(FMemory.Load32(PC));
+I := I - 1;

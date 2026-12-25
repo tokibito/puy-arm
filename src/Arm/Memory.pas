@@ -37,6 +37,9 @@ type
     // The little-endian 64-bit words of each page; nil until it is touched
     FPages: TArray<TArray<Int64>>;
     FMarks: TBytes;
+    // The decoded instructions of a page, for Arm.Cpu; nil until it runs. A change of the mapping
+    // drops them; a write does not (a guest that changes its code needs IC IVAU, which stops)
+    FCode: TArray<TArray<Int64>>;
     FImage: TBytes;
     FSegments: TArray<TSegment>;
     FTouched: Integer;
@@ -69,6 +72,9 @@ type
     // The bytes up to a zero
     function LoadText(Address: Int64): string;
 
+    // The words of the pages: a page that has no memory yet is nil
+    property Pages: TArray<TArray<Int64>> read FPages;
+    property Code: TArray<TArray<Int64>> read FCode;
     // The pages that take memory
     property TouchedPages: Integer read FTouched;
   end;
@@ -87,6 +93,7 @@ begin
   inherited Create;
   SetLength(FPages, PageCount);
   SetLength(FMarks, PageCount);
+  SetLength(FCode, PageCount);
 end;
 
 procedure TGuestMemory.SetImage(const Image: TBytes; const Segments: TArray<TSegment>);
@@ -101,7 +108,10 @@ end;
 procedure TGuestMemory.Map(Address, Size: Int64; Prot: Integer);
 begin
   for var I := Address shr 12 to LastPage(Address, Size) do
-    FMarks[I] := Byte(PageMapped or (Prot and 7));
+    begin
+      FMarks[I] := Byte(PageMapped or (Prot and 7));
+      FCode[I] := nil;
+    end;
 end;
 
 procedure TGuestMemory.Unmap(Address, Size: Int64);
@@ -109,6 +119,7 @@ begin
   for var I := Address shr 12 to LastPage(Address, Size) do
   begin
     FMarks[I] := 0;
+    FCode[I] := nil;
     if FPages[I] <> nil then
     begin
       FPages[I] := nil;
@@ -120,7 +131,10 @@ end;
 procedure TGuestMemory.Protect(Address, Size: Int64; Prot: Integer);
 begin
   for var I := Address shr 12 to LastPage(Address, Size) do
-    FMarks[I] := Byte((FMarks[I] and not 7) or (Prot and 7));
+    begin
+      FMarks[I] := Byte((FMarks[I] and not 7) or (Prot and 7));
+      FCode[I] := nil;
+    end;
 end;
 
 procedure TGuestMemory.Move(Source, Target, Size: Int64);
@@ -135,6 +149,7 @@ begin
     FMarks[To_] := FMarks[From];
     FPages[To_] := FPages[From];
     FMarks[From] := 0;
+    FCode[From] := nil;
     FPages[From] := nil;
   end;
 end;

@@ -17,6 +17,8 @@ const
   // The registers in X beyond X0 to X30: number 31 is either of them
   RegZero = 31;
   RegSP = 32;
+  // Where a result for XZR goes in the instruction loop; nothing reads it
+  RegNowhere = 33;
 
 type
   EUnimplemented = class(Exception);
@@ -33,6 +35,11 @@ type
     function AddFlags(A, B: Int64; Carry: Integer; Wide: Boolean): Int64;
     procedure SetLogicFlags(Value: Int64; Wide: Boolean);
     function Extend(Value: Int64; Option, Shift: Integer): Int64;
+
+    procedure MakeFlags(Kind: Integer; Left, Right: Int64);
+    function Holds(Code, Kind: Integer; Left, Right: Int64): Boolean;
+    function Decode(W: Int64): Int64;
+    procedure Slow(W: Int64);
 
     procedure Immediate(W: Int64);
     procedure Branch(W: Int64);
@@ -83,6 +90,14 @@ type
     // Runs up to Count instructions. True: it stopped behind an SVC
     function Run(Count: Integer): Boolean;
   end;
+
+{$IFDEF COUNT_OPS}
+// How often each operation ran, and their names (tools/genloop.pas --count)
+var
+  OpCounts: TArray<Int64>;
+
+function OperationNames: string;
+{$ENDIF}
 
 implementation
 
@@ -214,7 +229,7 @@ begin
   inherited Create;
   FMemory := AMemory;
   FBits := TMemoryStream.Create;
-  SetLength(X, 33);
+  SetLength(X, 34);
   SetLength(VLow, 32);
   SetLength(VHigh, 32);
   Reservation := -1;
@@ -240,47 +255,1432 @@ begin
   raise EUnimplemented.Create(Format('unimplemented instruction 0x%.8x', [W]));
 end;
 
+// Runs any instruction but a branch and SVC; PC is the address of it
+procedure TCpu.Slow(W: Int64);
+begin
+  var Group := (W shr 25) and 15;
+  if (Group and 5) = 4 then
+    LoadStore(W)
+  else if (Group and 14) = 8 then
+    Immediate(W)
+  else if (Group and 7) = 5 then
+    Register(W)
+  else if (Group and 7) = 7 then
+    Vector(W)
+  else
+    Undefined(W);
+end;
+
+// ---- The instruction loop
+
+const
+  // What the flags are, as the loop keeps them: in Flags, or those of Left - Right on 64 or 32
+  // bits (extended with the sign), or those of the logical result Left
+  KindFlags = 0;
+  KindWide = 1;
+  KindNarrow = 2;
+  KindLogic = 3;
+
+  // Written by tools/genloop.pas from Loop.tmpl and Loop.weights: do not edit
+  // <generated numbers>
+  opUNDECODED = 0;
+  opSTPX = 1;
+  opMOVX = 2;
+  opADDXI = 3;
+  opNOP = 4;
+  opORRW = 5;
+  opANDSXI = 6;
+  opANDSW = 7;
+  opMADDX = 8;
+  opCBNZW = 9;
+  opSTRX = 10;
+  opBCOND = 11;
+  opSET = 12;
+  opCSELW = 13;
+  opCMPW = 14;
+  opSTRW = 15;
+  opSUBX = 16;
+  opANDX = 17;
+  opSUBSX = 18;
+  opMRSTP = 19;
+  opEORW = 20;
+  opBLR = 21;
+  opANDSX = 22;
+  opSVC = 23;
+  opSLOWB = 24;
+  opSUBSW = 25;
+  opLSLWI = 26;
+  opANDSWI = 27;
+  opSUBSWI = 28;
+  opADDWI = 29;
+  opBR = 30;
+  opUBFX = 31;
+  opMOVW = 32;
+  opLDRBR = 33;
+  opB = 34;
+  opLDRW = 35;
+  opSLOWF = 36;
+  opCMPX = 37;
+  opCMPXI = 38;
+  opBNE = 39;
+  opBL = 40;
+  opCBNZX = 41;
+  opLDRH = 42;
+  opSTRB = 43;
+  opSTRH = 44;
+  opSXTW = 45;
+  opEORX = 46;
+  opPAGEEND = 47;
+  opORRX = 48;
+  opANDW = 49;
+  opTBNZ = 50;
+  opLDRX = 51;
+  opBEQ = 52;
+  opADDXL = 53;
+  opCMPWI = 54;
+  opSLOW = 55;
+  opADDX = 56;
+  opANDWI = 57;
+  opLSLXI = 58;
+  opCSELX = 59;
+  opCSINCW = 60;
+  opSUBW = 61;
+  opLDPXPOST = 62;
+  opANDXI = 63;
+  opLDRB = 64;
+  opLDPX = 65;
+  opCBZX = 66;
+  opSTPXPRE = 67;
+  opCBZW = 68;
+  opADDW = 69;
+  opSUBSXI = 70;
+  opTBZ = 71;
+  opLDRXR = 72;
+  atUNDECODED = Int64(0) shl 56;
+  atSTPX = Int64(1) shl 56;
+  atMOVX = Int64(2) shl 56;
+  atADDXI = Int64(3) shl 56;
+  atNOP = Int64(4) shl 56;
+  atORRW = Int64(5) shl 56;
+  atANDSXI = Int64(6) shl 56;
+  atANDSW = Int64(7) shl 56;
+  atMADDX = Int64(8) shl 56;
+  atCBNZW = Int64(9) shl 56;
+  atSTRX = Int64(10) shl 56;
+  atBCOND = Int64(11) shl 56;
+  atSET = Int64(12) shl 56;
+  atCSELW = Int64(13) shl 56;
+  atCMPW = Int64(14) shl 56;
+  atSTRW = Int64(15) shl 56;
+  atSUBX = Int64(16) shl 56;
+  atANDX = Int64(17) shl 56;
+  atSUBSX = Int64(18) shl 56;
+  atMRSTP = Int64(19) shl 56;
+  atEORW = Int64(20) shl 56;
+  atBLR = Int64(21) shl 56;
+  atANDSX = Int64(22) shl 56;
+  atSVC = Int64(23) shl 56;
+  atSLOWB = Int64(24) shl 56;
+  atSUBSW = Int64(25) shl 56;
+  atLSLWI = Int64(26) shl 56;
+  atANDSWI = Int64(27) shl 56;
+  atSUBSWI = Int64(28) shl 56;
+  atADDWI = Int64(29) shl 56;
+  atBR = Int64(30) shl 56;
+  atUBFX = Int64(31) shl 56;
+  atMOVW = Int64(32) shl 56;
+  atLDRBR = Int64(33) shl 56;
+  atB = Int64(34) shl 56;
+  atLDRW = Int64(35) shl 56;
+  atSLOWF = Int64(36) shl 56;
+  atCMPX = Int64(37) shl 56;
+  atCMPXI = Int64(38) shl 56;
+  atBNE = Int64(39) shl 56;
+  atBL = Int64(40) shl 56;
+  atCBNZX = Int64(41) shl 56;
+  atLDRH = Int64(42) shl 56;
+  atSTRB = Int64(43) shl 56;
+  atSTRH = Int64(44) shl 56;
+  atSXTW = Int64(45) shl 56;
+  atEORX = Int64(46) shl 56;
+  atPAGEEND = Int64(47) shl 56;
+  atORRX = Int64(48) shl 56;
+  atANDW = Int64(49) shl 56;
+  atTBNZ = Int64(50) shl 56;
+  atLDRX = Int64(51) shl 56;
+  atBEQ = Int64(52) shl 56;
+  atADDXL = Int64(53) shl 56;
+  atCMPWI = Int64(54) shl 56;
+  atSLOW = Int64(55) shl 56;
+  atADDX = Int64(56) shl 56;
+  atANDWI = Int64(57) shl 56;
+  atLSLXI = Int64(58) shl 56;
+  atCSELX = Int64(59) shl 56;
+  atCSINCW = Int64(60) shl 56;
+  atSUBW = Int64(61) shl 56;
+  atLDPXPOST = Int64(62) shl 56;
+  atANDXI = Int64(63) shl 56;
+  atLDRB = Int64(64) shl 56;
+  atLDPX = Int64(65) shl 56;
+  atCBZX = Int64(66) shl 56;
+  atSTPXPRE = Int64(67) shl 56;
+  atCBZW = Int64(68) shl 56;
+  atADDW = Int64(69) shl 56;
+  atSUBSXI = Int64(70) shl 56;
+  atTBZ = Int64(71) shl 56;
+  atLDRXR = Int64(72) shl 56;
+// </generated numbers>
+{$IFDEF COUNT_OPS}
+  // <generated names>
+  OpNames =
+      'UNDECODED STPX MOVX ADDXI NOP ORRW ANDSXI ANDSW MADDX CBNZW STRX BCOND SET CSELW CMPW STRW SUBX ANDX SUBSX MRSTP EORW BLR ANDSX SVC SLOWB SUBSW LSLWI ANDSWI SUBSWI ADDWI BR UBFX MOVW LDRBR B LDRW SLOWF CMPX CMPXI BNE BL CBNZX LDRH STRB STRH SXTW EORX PAGEEND ORRX ANDW TBNZ LDRX BEQ ADDXL CMPWI SLOW ADDX ANDWI LSLXI CSELX CSINCW SUBW LDPXPOST ANDXI LDRB LDPX CBZX STPXPRE CBZW ADDW SUBSXI TBZ LDRXR';
+// </generated names>
+{$ENDIF}
+
+{$IFDEF COUNT_OPS}
+function OperationNames: string;
+begin
+  Result := OpNames;
+end;
+{$ENDIF}
+
+procedure TCpu.MakeFlags(Kind: Integer; Left, Right: Int64);
+begin
+  if Kind = KindLogic then
+    SetLogicFlags(Left, True)
+  else if Kind <> KindFlags then
+    AddFlags(Left, not Right, 1, Kind = KindWide);
+end;
+
+function TCpu.Holds(Code, Kind: Integer; Left, Right: Int64): Boolean;
+begin
+  var Test := Code shr 1;
+  if (Kind = KindFlags) or (Kind = KindLogic) or (Test = 2) or (Test = 3) then
+  begin
+    MakeFlags(Kind, Left, Right);
+    Exit(Condition(Code));
+  end;
+  if Test = 0 then
+    Result := Left = Right
+  else if Test = 1 then
+    Result := UInt64(Left) >= UInt64(Right)
+  else if Test = 4 then
+    Result := UInt64(Left) > UInt64(Right)
+  else if Test = 5 then
+    Result := Left >= Right
+  else if Test = 6 then
+    Result := Left > Right
+  else
+    Exit(True);
+  if (Code and 1) <> 0 then
+    Result := not Result;
+end;
+
+function Pack(Operation: Int64; D, N, M: Integer; Imm: Int64): Int64;
+begin
+  Result := Operation or D or (Int64(N) shl 6) or (Int64(M) shl 12) or ((Imm and Low32) shl 24);
+end;
+
+function FitsImmediate(Value: Int64): Boolean;
+begin
+  Result := Value = Int64(Integer(Value));
+end;
+
+// The number of a register that is written: not XZR
+function Written(R: Integer): Integer;
+begin
+  Result := R;
+  if R = RegZero then
+    Result := RegNowhere;
+end;
+
+function WrittenOrSP(R: Integer): Integer;
+begin
+  Result := R;
+  if R = 31 then
+    Result := RegSP;
+end;
+
+// What the loop runs for an instruction. The frequent forms have an operation of their own; the
+// others keep the word, for the general code
+function TCpu.Decode(W: Int64): Int64;
+begin
+  var Rd := Integer(W and 31);
+  var Rn := Integer((W shr 5) and 31);
+  var Rm := Integer((W shr 16) and 31);
+  var Wide := (W and $80000000) <> 0;
+  var Group := (W shr 25) and 15;
+  Result := atSLOW or W;
+
+  if (Group and 14) = 10 then
+  begin
+    Result := atSLOWB or W;
+    if (W and $FFE0001F) = $D4000001 then
+      Exit(atSVC);
+    if (W and $7C000000) = $14000000 then
+    begin
+      Result := atB;
+      if Wide then
+        Result := atBL;
+      Exit(Pack(Result, 0, 0, 0, SignExtend(W, 26)));
+    end;
+    if (W and $FF000010) = $54000000 then
+    begin
+      var Code := Integer(W and 15);
+      Result := atBCOND;
+      if Code = 0 then
+        Result := atBEQ
+      else if Code = 1 then
+        Result := atBNE;
+      Exit(Pack(Result, 0, 0, Code, SignExtend(W shr 5, 19)));
+    end;
+    if (W and $7E000000) = $34000000 then
+    begin
+      var IsNot := (W and $1000000) <> 0;
+      if Wide and IsNot then
+        Result := atCBNZX
+      else if Wide then
+        Result := atCBZX
+      else if IsNot then
+        Result := atCBNZW
+      else
+        Result := atCBZW;
+      Exit(Pack(Result, 0, Rd, 0, SignExtend(W shr 5, 19)));
+    end;
+    if (W and $7E000000) = $36000000 then
+    begin
+      Result := atTBZ;
+      if (W and $1000000) <> 0 then
+        Result := atTBNZ;
+      var Bit := Integer(((W shr 19) and 31) or ((W shr 26) and 32));
+      Exit(Pack(Result, 0, Rd, Bit, SignExtend(W shr 5, 14)));
+    end;
+    if ((W and $FFFFFC1F) = $D61F0000) or ((W and $FFFFFC1F) = $D65F0000) then
+      Exit(Pack(atBR, 0, Rn, 0, 0));
+    if (W and $FFFFFC1F) = $D63F0000 then
+      Exit(Pack(atBLR, 0, Rn, 0, 0));
+    if (W and $FFFFF01F) = $D503201F then
+      Exit(atNOP);
+    if (W and $FFFFFFE0) = $D53BD040 then
+      Exit(Pack(atMRSTP, Written(Rd), 0, 0, 0));
+    Exit;
+  end;
+
+  if (Group and 14) = 8 then
+  begin
+    var Kind := (W shr 23) and 7;
+    var Op := (W shr 29) and 3;
+    if Kind = 2 then
+    begin
+      // ADD, ADDS, SUB, SUBS (immediate)
+      var Imm := (W shr 10) and $FFF;
+      if (W and $400000) <> 0 then
+        Imm := Imm shl 12;
+      Rn := WrittenOrSP(Rn);
+      if (Op and 1) = 0 then
+      begin
+        if Op = 2 then
+          Imm := -Imm;
+        Result := atADDWI;
+        if Wide then
+          Result := atADDXI;
+        Exit(Pack(Result, WrittenOrSP(Rd), Rn, 0, Imm));
+      end;
+      if Op = 1 then
+      begin
+        // The same flags as the subtraction of the negative number, but not for 0
+        if Imm = 0 then
+          Exit(atSLOWF or W);
+        Imm := -Imm;
+      end;
+      if Rd = 31 then
+      begin
+        Result := atCMPWI;
+        if Wide then
+          Result := atCMPXI;
+      end
+      else
+      begin
+        Result := atSUBSWI;
+        if Wide then
+          Result := atSUBSXI;
+      end;
+      Exit(Pack(Result, Rd, Rn, 0, Imm));
+    end;
+    if (Kind = 5) and ((Op = 0) or (Op = 2)) then
+    begin
+      // MOVN, MOVZ
+      var Shift := Integer((W shr 21) and 3) * 16;
+      var Imm := ((W shr 5) and $FFFF) shl Shift;
+      if Op = 0 then
+        Imm := not Imm;
+      if not Wide then
+        Imm := Imm and Low32;
+      if FitsImmediate(Imm) and (Wide or (Shift <= 16)) then
+        Exit(Pack(atSET, Written(Rd), 0, 0, Imm));
+      Exit;
+    end;
+    if Kind <= 1 then
+    begin
+      // ADR, ADRP
+      var Imm := SignExtend((((W shr 5) and $7FFFF) shl 2) or ((W shr 29) and 3), 21);
+      if Wide then
+        Imm := (PC and -4096) + (Imm shl 12)
+      else
+        Imm := PC + Imm;
+      if FitsImmediate(Imm) then
+        Exit(Pack(atSET, Written(Rd), 0, 0, Imm));
+      Exit;
+    end;
+    var ImmR := Integer((W shr 16) and 63);
+    var ImmS := Integer((W shr 10) and 63);
+    var N := (W and $400000) <> 0;
+    if Kind = 4 then
+    begin
+      // AND, ANDS (immediate)
+      if Op = 3 then
+        Result := atSLOWF or W;
+      var Mask: Int64;
+      if not BitMask(Ord(N), ImmR, ImmS, Mask) or (N and not Wide) then
+        Exit;
+      if not Wide then
+        Mask := Int64(Integer(Mask));
+      if not FitsImmediate(Mask) then
+        Exit;
+      if Op = 0 then
+      begin
+        Result := atANDWI;
+        if Wide then
+          Result := atANDXI;
+        Exit(Pack(Result, WrittenOrSP(Rd), Rn, 0, Mask));
+      end;
+      if Op = 3 then
+      begin
+        Result := atANDSWI;
+        if Wide then
+          Result := atANDSXI;
+        Exit(Pack(Result, Written(Rd), Rn, 0, Mask));
+      end;
+      Exit;
+    end;
+    if (Kind = 6) and (N = Wide) then
+    begin
+      if (Op = 0) and Wide and (ImmR = 0) and (ImmS = 31) then
+        Exit(Pack(atSXTW, Written(Rd), Rn, 0, 0));
+      if (Op <> 2) or (not Wide and ((ImmR > 31) or (ImmS > 31))) then
+        Exit;
+      if (ImmS >= ImmR) and (ImmS - ImmR < 63) then
+        Exit(Pack(atUBFX, Written(Rd), Rn, ImmR, ImmS - ImmR + 1));
+      if Wide and (ImmS + 1 = ImmR) then
+        Exit(Pack(atLSLXI, Written(Rd), Rn, 0, 64 - ImmR));
+      if not Wide and (ImmS + 1 = ImmR) then
+        Exit(Pack(atLSLWI, Written(Rd), Rn, 0, 32 - ImmR));
+    end;
+    Exit;
+  end;
+
+  if (Group and 7) = 5 then
+  begin
+    var Op := (W shr 29) and 3;
+    var Kind := (W shr 24) and 31;
+    var Amount := Integer((W shr 10) and 63);
+    if Kind = 10 then
+    begin
+      // The logical instructions
+      if Op = 3 then
+        Result := atSLOWF or W;
+      if (W and $E0FC00) <> 0 then
+        Exit;
+      if (Op = 1) and (Rn = 31) then
+        Result := atMOVW
+      else if Op = 1 then
+        Result := atORRW
+      else if Op = 0 then
+        Result := atANDW
+      else if Op = 2 then
+        Result := atEORW
+      else
+        Result := atANDSW;
+      if Wide then
+      begin
+        if (Op = 1) and (Rn = 31) then
+          Result := atMOVX
+        else if Op = 1 then
+          Result := atORRX
+        else if Op = 0 then
+          Result := atANDX
+        else if Op = 2 then
+          Result := atEORX
+        else
+          Result := atANDSX;
+      end;
+      Exit(Pack(Result, Written(Rd), Rn, Rm, 0));
+    end;
+    if Kind = 11 then
+    begin
+      // ADD, ADDS, SUB, SUBS (register)
+      if (Op and 1) <> 0 then
+        Result := atSLOWF or W;
+      if Wide and ((W and $E00000) = 0) and (Op = 0) and (Amount <> 0) then
+        Exit(Pack(atADDXL, Written(Rd), Rn, Rm, Amount));
+      if ((W and $E0FC00) <> 0) or (Op = 1) then
+        Exit;
+      if Op = 0 then
+        Result := atADDW
+      else if Op = 2 then
+        Result := atSUBW
+      else if Rd = 31 then
+        Result := atCMPW
+      else
+        Result := atSUBSW;
+      if Wide then
+      begin
+        if Op = 0 then
+          Result := atADDX
+        else if Op = 2 then
+          Result := atSUBX
+        else if Rd = 31 then
+          Result := atCMPX
+        else
+          Result := atSUBSX;
+      end;
+      Exit(Pack(Result, Written(Rd), Rn, Rm, 0));
+    end;
+    if Kind = 26 then
+    begin
+      // The carry, the conditional comparisons and selections
+      Result := atSLOWF or W;
+      var Code := Integer((W shr 12) and 15);
+      if (W and $7FE00C00) = $1A800000 then
+      begin
+        Result := atCSELW;
+        if Wide then
+          Result := atCSELX;
+      end
+      else if (W and $FFE00C00) = $1A800400 then
+        Result := atCSINCW
+      else
+        Exit;
+      Exit(Pack(Result, Written(Rd), Rn, Rm, Code));
+    end;
+    if (W and $FFE08000) = $9B000000 then
+      Exit(Pack(atMADDX, Written(Rd), Rn, Rm, (W shr 10) and 31));
+    Exit;
+  end;
+
+  if (Group and 7) = 7 then
+  begin
+    // FCMP and FCSEL are among the scalar floating point instructions
+    if (W and $7F000000) = $1E000000 then
+      Result := atSLOWF or W;
+    Exit;
+  end;
+
+  if (Group and 5) <> 4 then
+    Exit;
+  Rn := WrittenOrSP(Rn);
+  var Size := Integer((W shr 30) and 3);
+  if (W and $7E000000) = $28000000 then
+  begin
+    // LDP, STP of X registers
+    if not Wide then
+      Exit;
+    var IsLoad := (W and $400000) <> 0;
+    var Mode := (W shr 23) and 3;
+    if (Mode = 2) and IsLoad then
+      Result := atLDPX
+    else if Mode = 2 then
+      Result := atSTPX
+    else if (Mode = 1) and IsLoad then
+      Result := atLDPXPOST
+    else if (Mode = 3) and not IsLoad then
+      Result := atSTPXPRE
+    else
+      Exit;
+    var Rt2 := Integer((W shr 10) and 31);
+    if IsLoad then
+    begin
+      Rd := Written(Rd);
+      Rt2 := Written(Rt2);
+    end;
+    Exit(Pack(Result, Rd, Rn, Rt2, SignExtend(W shr 15, 7) * 8));
+  end;
+  if (W and $3E000000) <> $38000000 then
+    Exit;
+  var Op := (W shr 22) and 3;
+  if Op >= 2 then
+    Exit;
+  if ((W and $1200C00) = $200800) and (Op = 1) then
+  begin
+    // A register as the offset
+    var Option := (W shr 13) and 7;
+    if (Size = 0) and (Option = 3) then
+      Exit(Pack(atLDRBR, Written(Rd), Rn, Rm, 0));
+    if (Size = 3) and (Option = 3) then
+      Exit(Pack(atLDRXR, Written(Rd), Rn, Rm, Integer((W shr 12) and 1) * 3));
+    Exit;
+  end;
+  var Offset := ((W shr 10) and $FFF) shl Size;
+  if (W and $1000000) = 0 then
+  begin
+    if (W and $200C00) <> 0 then
+      Exit;
+    Offset := SignExtend(W shr 12, 9);
+  end;
+  if Op = 1 then
+  begin
+    if Size = 3 then
+      Result := atLDRX
+    else if Size = 2 then
+      Result := atLDRW
+    else if Size = 1 then
+      Result := atLDRH
+    else
+      Result := atLDRB;
+    Exit(Pack(Result, Written(Rd), Rn, 0, Offset));
+  end;
+  if Size = 3 then
+    Result := atSTRX
+  else if Size = 2 then
+    Result := atSTRW
+  else if Size = 1 then
+    Result := atSTRH
+  else
+    Result := atSTRB;
+  Result := Pack(Result, Rd, Rn, 0, Offset);
+end;
+
 function TCpu.Run(Count: Integer): Boolean;
 begin
-  for var I := 1 to Count do
+  // Locals only in the loop: a register of the VM for each
+  var X := Self.X;
+  var Pages := FMemory.Pages;
+  var Pool := FMemory.Code;
+  var Limit := Int64(Count);
+  var Done: Int64 := 0;
+  var Kind := KindFlags;
+  var Left: Int64 := 0;
+  var Right: Int64 := 0;
+  var IsCall := False;
+  while (Done < Limit) and not IsCall do
   begin
-    var W := FMemory.Load32(PC);
-    var Group := (W shr 25) and 15;
-    if (Group and 5) = 4 then
+    var Base := PC and -4096;
+    if (UInt64(PC) >= UInt64(Int64(PageCount) shl 12)) or ((PC and 3) <> 0) then
+      raise EGuestFault.Create('no instruction at this address');
+    if Pool[PC shr 12] = nil then
     begin
+      var Fresh: TArray<Int64> := nil;
+      SetLength(Fresh, 1025);
+      Fresh[1024] := atPAGEEND;
+      Pool[PC shr 12] := Fresh;
+    end;
+    var Code := Pool[PC shr 12];
+    // The index of the next instruction in the page; K + I instructions have run
+    var I := (PC and 4095) shr 2;
+    var K := Done - I;
+    var Target: Int64 := -1;
+    var Missed := False;
+    try
+      var Op := Code[I];
+      while True do
+      begin
+        // <generated loop>
+        I := I + 1;
+        if Op >= atUBFX then
+        begin
+          if Op >= atBEQ then
+          begin
+            if Op < atADDX then
+            begin
+              if Op >= atSLOW then
+              begin
+                // SLOW
+                PC := Base + (I shl 2) - 4;
+                Slow(Op and Low32);
+                Op := Code[I];
+                Continue;
+              end;
+              if Op >= atCMPWI then
+              begin
+                // CMPWI
+                Left := Int64(Integer(X[(Op shr 6) and 63]));
+                Right := Integer(Op shr 24);
+                Kind := KindNarrow;
+                Op := Code[I];
+                Continue;
+              end;
+              if Op >= atADDXL then
+              begin
+                // ADDXL
+                X[Op and 63] := X[(Op shr 6) and 63] +
+                    (X[(Op shr 12) and 63] shl Integer(Op shr 24));
+                Op := Code[I];
+                Continue;
+              end;
+              // BEQ
+              if Kind <> KindFlags then
+              begin
+                if Left <> Right then
+                begin
+                  Op := Code[I];
+                  Continue;
+                end;
+              end
+              else if Flags and 4 = 0 then
+              begin
+                Op := Code[I];
+                Continue;
+              end;
+              var Step := Integer(Op shr 24) - 1;
+              I := I + Step;
+              K := K - Step;
+              if (I and -1024 <> 0) or (K + I >= Limit) then
+                Break;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atLDPX then
+            begin
+              if Op < atCBZX then
+              begin
+                // LDPX
+                var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+                if (A and 7 = 0) and (A and 4095 <> 4088) then
+                begin
+                  var P := Pages[A shr 12];
+                  var At := (A and 4095) shr 3;
+                  X[Op and 63] := P[At];
+                  X[(Op shr 12) and 63] := P[At + 1];
+                  Op := Code[I];
+                  Continue;
+                end;
+                PC := Base + (I shl 2) - 4;
+                Slow(FMemory.Load32(PC));
+                Op := Code[I];
+                Continue;
+              end;
+              if Op >= atADDW then
+              begin
+                if Op >= atLDRXR then
+                begin
+                  // LDRXR
+                  var A := X[(Op shr 6) and 63] + (X[(Op shr 12) and 63] shl Integer(Op shr 24));
+                  if A and 7 = 0 then
+                  begin
+                    X[Op and 63] := Pages[A shr 12][(A and 4095) shr 3];
+                    Op := Code[I];
+                    Continue;
+                  end;
+                  X[Op and 63] := FMemory.Load64(A);
+                  Op := Code[I];
+                  Continue;
+                end;
+                if Op >= atTBZ then
+                begin
+                  // TBZ
+                  if (X[(Op shr 6) and 63] shr ((Op shr 12) and 63)) and 1 = 0 then
+                  begin
+                    var Step := Integer(Op shr 24) - 1;
+                    I := I + Step;
+                    K := K - Step;
+                    if (I and -1024 <> 0) or (K + I >= Limit) then
+                      Break;
+                    Op := Code[I];
+                    Continue;
+                  end;
+                  Op := Code[I];
+                  Continue;
+                end;
+                if Op >= atSUBSXI then
+                begin
+                  // SUBSXI
+                  Left := X[(Op shr 6) and 63];
+                  Right := Integer(Op shr 24);
+                  Kind := KindWide;
+                  X[Op and 63] := Left - Right;
+                  Op := Code[I];
+                  Continue;
+                end;
+                // ADDW
+                X[Op and 63] := (X[(Op shr 6) and 63] + X[(Op shr 12) and 63]) and Low32;
+                Op := Code[I];
+                Continue;
+              end;
+              if Op >= atSTPXPRE then
+              begin
+                if Op >= atCBZW then
+                begin
+                  // CBZW
+                  if X[(Op shr 6) and 63] and Low32 = 0 then
+                  begin
+                    var Step := Integer(Op shr 24) - 1;
+                    I := I + Step;
+                    K := K - Step;
+                    if (I and -1024 <> 0) or (K + I >= Limit) then
+                      Break;
+                    Op := Code[I];
+                    Continue;
+                  end;
+                  Op := Code[I];
+                  Continue;
+                end;
+                // STPXPRE
+                var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+                if (A and 7 = 0) and (A and 4095 <> 4088) then
+                begin
+                  var P := Pages[A shr 12];
+                  var At := (A and 4095) shr 3;
+                  P[At] := X[Op and 63];
+                  P[At + 1] := X[(Op shr 12) and 63];
+                  X[(Op shr 6) and 63] := A;
+                  Op := Code[I];
+                  Continue;
+                end;
+                PC := Base + (I shl 2) - 4;
+                Slow(FMemory.Load32(PC));
+                Op := Code[I];
+                Continue;
+              end;
+              // CBZX
+              if X[(Op shr 6) and 63] = 0 then
+              begin
+                var Step := Integer(Op shr 24) - 1;
+                I := I + Step;
+                K := K - Step;
+                if (I and -1024 <> 0) or (K + I >= Limit) then
+                  Break;
+                Op := Code[I];
+                Continue;
+              end;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op < atLSLXI then
+            begin
+              if Op >= atANDWI then
+              begin
+                // ANDWI
+                X[Op and 63] := X[(Op shr 6) and 63] and Integer(Op shr 24) and Low32;
+                Op := Code[I];
+                Continue;
+              end;
+              // ADDX
+              X[Op and 63] := X[(Op shr 6) and 63] + X[(Op shr 12) and 63];
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atANDXI then
+            begin
+              if Op >= atLDRB then
+              begin
+                // LDRB
+                var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+                X[Op and 63] := (Pages[A shr 12][(A and 4095) shr 3] shr ((A and 7) shl 3)) and 255;
+                Op := Code[I];
+                Continue;
+              end;
+              // ANDXI
+              X[Op and 63] := X[(Op shr 6) and 63] and Integer(Op shr 24);
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atCSINCW then
+            begin
+              if Op >= atLDPXPOST then
+              begin
+                // LDPXPOST
+                var A := X[(Op shr 6) and 63];
+                if (A and 7 = 0) and (A and 4095 <> 4088) then
+                begin
+                  var P := Pages[A shr 12];
+                  var At := (A and 4095) shr 3;
+                  X[Op and 63] := P[At];
+                  X[(Op shr 12) and 63] := P[At + 1];
+                  X[(Op shr 6) and 63] := A + Integer(Op shr 24);
+                  Op := Code[I];
+                  Continue;
+                end;
+                PC := Base + (I shl 2) - 4;
+                Slow(FMemory.Load32(PC));
+                Op := Code[I];
+                Continue;
+              end;
+              if Op >= atSUBW then
+              begin
+                // SUBW
+                X[Op and 63] := (X[(Op shr 6) and 63] - X[(Op shr 12) and 63]) and Low32;
+                Op := Code[I];
+                Continue;
+              end;
+              // CSINCW
+              if Holds(Integer(Op shr 24), Kind, Left, Right) then
+                X[Op and 63] := X[(Op shr 6) and 63] and Low32
+              else
+                X[Op and 63] := (X[(Op shr 12) and 63] + 1) and Low32;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atCSELX then
+            begin
+              // CSELX
+              if Holds(Integer(Op shr 24), Kind, Left, Right) then
+                X[Op and 63] := X[(Op shr 6) and 63]
+              else
+                X[Op and 63] := X[(Op shr 12) and 63];
+              Op := Code[I];
+              Continue;
+            end;
+            // LSLXI
+            X[Op and 63] := X[(Op shr 6) and 63] shl Integer(Op shr 24);
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atCMPXI then
+          begin
+            if Op >= atLDRX then
+            begin
+              // LDRX
+              var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+              if A and 7 = 0 then
+              begin
+                X[Op and 63] := Pages[A shr 12][(A and 4095) shr 3];
+                Op := Code[I];
+                Continue;
+              end;
+              X[Op and 63] := FMemory.Load64(A);
+              Op := Code[I];
+              Continue;
+            end;
+            if Op < atBL then
+            begin
+              if Op >= atBNE then
+              begin
+                // BNE
+                if Kind <> KindFlags then
+                begin
+                  if Left = Right then
+                  begin
+                    Op := Code[I];
+                    Continue;
+                  end;
+                end
+                else if Flags and 4 <> 0 then
+                begin
+                  Op := Code[I];
+                  Continue;
+                end;
+                var Step := Integer(Op shr 24) - 1;
+                I := I + Step;
+                K := K - Step;
+                if (I and -1024 <> 0) or (K + I >= Limit) then
+                  Break;
+                Op := Code[I];
+                Continue;
+              end;
+              // CMPXI
+              Left := X[(Op shr 6) and 63];
+              Right := Integer(Op shr 24);
+              Kind := KindWide;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op < atCBNZX then
+            begin
+              // BL
+              X[30] := Base + (I shl 2);
+              var Step := Integer(Op shr 24) - 1;
+              I := I + Step;
+              K := K - Step;
+              if (I and -1024 <> 0) or (K + I >= Limit) then
+                Break;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atSTRH then
+            begin
+              if Op >= atTBNZ then
+              begin
+                // TBNZ
+                if (X[(Op shr 6) and 63] shr ((Op shr 12) and 63)) and 1 <> 0 then
+                begin
+                  var Step := Integer(Op shr 24) - 1;
+                  I := I + Step;
+                  K := K - Step;
+                  if (I and -1024 <> 0) or (K + I >= Limit) then
+                    Break;
+                  Op := Code[I];
+                  Continue;
+                end;
+                Op := Code[I];
+                Continue;
+              end;
+              if Op >= atSXTW then
+              begin
+                if Op >= atEORX then
+                begin
+                  if Op >= atANDW then
+                  begin
+                    // ANDW
+                    X[Op and 63] := X[(Op shr 6) and 63] and X[(Op shr 12) and 63] and Low32;
+                    Op := Code[I];
+                    Continue;
+                  end;
+                  if Op >= atORRX then
+                  begin
+                    // ORRX
+                    X[Op and 63] := X[(Op shr 6) and 63] or X[(Op shr 12) and 63];
+                    Op := Code[I];
+                    Continue;
+                  end;
+                  if Op >= atPAGEEND then
+                  begin
+                    // PAGEEND
+                    // Not an instruction: what is behind the last one of the page
+                    I := 1024;
+                    Break;
+                  end;
+                  // EORX
+                  X[Op and 63] := X[(Op shr 6) and 63] xor X[(Op shr 12) and 63];
+                  Op := Code[I];
+                  Continue;
+                end;
+                // SXTW
+                X[Op and 63] := Int64(Integer(X[(Op shr 6) and 63]));
+                Op := Code[I];
+                Continue;
+              end;
+              // STRH
+              var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+              FMemory.Store16(A, X[Op and 63]);
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atLDRH then
+            begin
+              if Op >= atSTRB then
+              begin
+                // STRB
+                var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+                FMemory.Store8(A, X[Op and 63]);
+                Op := Code[I];
+                Continue;
+              end;
+              // LDRH
+              var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+              if A and 1 = 0 then
+              begin
+                X[Op and 63] := (Pages[A shr 12][(A and 4095) shr 3] shr ((A and 6) shl 3)) and
+                    $FFFF;
+                Op := Code[I];
+                Continue;
+              end;
+              X[Op and 63] := FMemory.Load16(A);
+              Op := Code[I];
+              Continue;
+            end;
+            // CBNZX
+            if X[(Op shr 6) and 63] <> 0 then
+            begin
+              var Step := Integer(Op shr 24) - 1;
+              I := I + Step;
+              K := K - Step;
+              if (I and -1024 <> 0) or (K + I >= Limit) then
+                Break;
+              Op := Code[I];
+              Continue;
+            end;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atLDRW then
+          begin
+            if Op >= atCMPX then
+            begin
+              // CMPX
+              Left := X[(Op shr 6) and 63];
+              Right := X[(Op shr 12) and 63];
+              Kind := KindWide;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atSLOWF then
+            begin
+              // SLOWF
+              // It reads or sets the flags
+              if Kind <> KindFlags then
+              begin
+                MakeFlags(Kind, Left, Right);
+                Kind := KindFlags;
+              end;
+              PC := Base + (I shl 2) - 4;
+              Slow(Op and Low32);
+              Op := Code[I];
+              Continue;
+            end;
+            // LDRW
+            var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+            if A and 3 = 0 then
+            begin
+              X[Op and 63] := (Pages[A shr 12][(A and 4095) shr 3] shr ((A and 4) shl 3)) and Low32;
+              Op := Code[I];
+              Continue;
+            end;
+            X[Op and 63] := FMemory.Load32(A);
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atMOVW then
+          begin
+            if Op >= atB then
+            begin
+              // B
+              var Step := Integer(Op shr 24) - 1;
+              I := I + Step;
+              K := K - Step;
+              if (I and -1024 <> 0) or (K + I >= Limit) then
+                Break;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atLDRBR then
+            begin
+              // LDRBR
+              var A := X[(Op shr 6) and 63] + X[(Op shr 12) and 63];
+              X[Op and 63] := (Pages[A shr 12][(A and 4095) shr 3] shr ((A and 7) shl 3)) and 255;
+              Op := Code[I];
+              Continue;
+            end;
+            // MOVW
+            X[Op and 63] := X[(Op shr 12) and 63] and Low32;
+            Op := Code[I];
+            Continue;
+          end;
+          // UBFX
+          // LSR, UBFX, UXTB, UXTH: (Op shr 12) and 63 is the shift, the immediate the width
+          X[Op and 63] := (X[(Op shr 6) and 63] shr ((Op shr 12) and 63)) and
+              ((Int64(1) shl Integer(Op shr 24)) - 1);
+          Op := Code[I];
+          Continue;
+        end;
+        if Op < atNOP then
+        begin
+          if Op >= atADDXI then
+          begin
+            // ADDXI
+            X[Op and 63] := X[(Op shr 6) and 63] + Integer(Op shr 24);
+            Op := Code[I];
+            Continue;
+          end;
+          if Op < atMOVX then
+          begin
+            if Op >= atSTPX then
+            begin
+              // STPX
+              var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+              if (A and 7 = 0) and (A and 4095 <> 4088) then
+              begin
+                var P := Pages[A shr 12];
+                var At := (A and 4095) shr 3;
+                P[At] := X[Op and 63];
+                P[At + 1] := X[(Op shr 12) and 63];
+                Op := Code[I];
+                Continue;
+              end;
+              PC := Base + (I shl 2) - 4;
+              Slow(FMemory.Load32(PC));
+              Op := Code[I];
+              Continue;
+            end;
+            // UNDECODED
+            PC := Base + (I shl 2) - 4;
+            Code[I - 1] := Decode(FMemory.Load32(PC));
+            I := I - 1;
+            Op := Code[I];
+            Continue;
+          end;
+          // MOVX
+          X[Op and 63] := X[(Op shr 12) and 63];
+          Op := Code[I];
+          Continue;
+        end;
+        if Op >= atSET then
+        begin
+          if Op < atCSELW then
+          begin
+            // SET
+            X[Op and 63] := Integer(Op shr 24);
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atBR then
+          begin
+            // BR
+            // BR, RET
+            var T := X[(Op shr 6) and 63];
+            if (T and -4096 <> Base) or (K + I >= Limit) then
+            begin
+              Target := T;
+              Break;
+            end;
+            var J := (T and 4095) shr 2;
+            K := K + I - J;
+            I := J;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op < atSUBX then
+          begin
+            if Op >= atSTRW then
+            begin
+              // STRW
+              var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+              FMemory.Store32(A, X[Op and 63]);
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atCMPW then
+            begin
+              // CMPW
+              Left := Int64(Integer(X[(Op shr 6) and 63]));
+              Right := Int64(Integer(X[(Op shr 12) and 63]));
+              Kind := KindNarrow;
+              Op := Code[I];
+              Continue;
+            end;
+            // CSELW
+            if Holds(Integer(Op shr 24), Kind, Left, Right) then
+              X[Op and 63] := X[(Op shr 6) and 63] and Low32
+            else
+              X[Op and 63] := X[(Op shr 12) and 63] and Low32;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atADDWI then
+          begin
+            // ADDWI
+            X[Op and 63] := (X[(Op shr 6) and 63] + Integer(Op shr 24)) and Low32;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op < atANDX then
+          begin
+            // SUBX
+            X[Op and 63] := X[(Op shr 6) and 63] - X[(Op shr 12) and 63];
+            Op := Code[I];
+            Continue;
+          end;
+          if Op < atEORW then
+          begin
+            if Op >= atMRSTP then
+            begin
+              // MRSTP
+              X[Op and 63] := ThreadPointer;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atSUBSX then
+            begin
+              // SUBSX
+              Left := X[(Op shr 6) and 63];
+              Right := X[(Op shr 12) and 63];
+              Kind := KindWide;
+              X[Op and 63] := Left - Right;
+              Op := Code[I];
+              Continue;
+            end;
+            // ANDX
+            X[Op and 63] := X[(Op shr 6) and 63] and X[(Op shr 12) and 63];
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atSUBSWI then
+          begin
+            // SUBSWI
+            Left := Int64(Integer(X[(Op shr 6) and 63]));
+            Right := Integer(Op shr 24);
+            Kind := KindNarrow;
+            X[Op and 63] := (Left - Right) and Low32;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atLSLWI then
+          begin
+            if Op >= atANDSWI then
+            begin
+              // ANDSWI
+              Left := Int64(Integer(X[(Op shr 6) and 63] and Integer(Op shr 24)));
+              Right := 0;
+              Kind := KindLogic;
+              X[Op and 63] := Left and Low32;
+              Op := Code[I];
+              Continue;
+            end;
+            // LSLWI
+            X[Op and 63] := (X[(Op shr 6) and 63] shl Integer(Op shr 24)) and Low32;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atBLR then
+          begin
+            if Op >= atSUBSW then
+            begin
+              // SUBSW
+              Left := Int64(Integer(X[(Op shr 6) and 63]));
+              Right := Int64(Integer(X[(Op shr 12) and 63]));
+              Kind := KindNarrow;
+              X[Op and 63] := (Left - Right) and Low32;
+              Op := Code[I];
+              Continue;
+            end;
+            if Op >= atANDSX then
+            begin
+              if Op >= atSLOWB then
+              begin
+                // SLOWB
+                // It sets PC
+                PC := Base + (I shl 2) - 4;
+                Branch(Op and Low32);
+                Target := PC;
+                Break;
+              end;
+              if Op >= atSVC then
+              begin
+                // SVC
+                IsCall := True;
+                Break;
+              end;
+              // ANDSX
+              Left := X[(Op shr 6) and 63] and X[(Op shr 12) and 63];
+              Right := 0;
+              Kind := KindLogic;
+              X[Op and 63] := Left;
+              Op := Code[I];
+              Continue;
+            end;
+            // BLR
+            Target := X[(Op shr 6) and 63];
+            X[30] := Base + (I shl 2);
+            Break;
+          end;
+          // EORW
+          X[Op and 63] := (X[(Op shr 6) and 63] xor X[(Op shr 12) and 63]) and Low32;
+          Op := Code[I];
+          Continue;
+        end;
+        if Op >= atBCOND then
+        begin
+          // BCOND
+          if Holds((Op shr 12) and 63, Kind, Left, Right) then
+          begin
+            var Step := Integer(Op shr 24) - 1;
+            I := I + Step;
+            K := K - Step;
+            if (I and -1024 <> 0) or (K + I >= Limit) then
+              Break;
+            Op := Code[I];
+            Continue;
+          end;
+          Op := Code[I];
+          Continue;
+        end;
+        if Op >= atSTRX then
+        begin
+          // STRX
+          var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
+          if A and 7 = 0 then
+          begin
+            Pages[A shr 12][(A and 4095) shr 3] := X[Op and 63];
+            Op := Code[I];
+            Continue;
+          end;
+          FMemory.Store64(A, X[Op and 63]);
+          Op := Code[I];
+          Continue;
+        end;
+        if Op >= atORRW then
+        begin
+          if Op >= atCBNZW then
+          begin
+            // CBNZW
+            if X[(Op shr 6) and 63] and Low32 <> 0 then
+            begin
+              var Step := Integer(Op shr 24) - 1;
+              I := I + Step;
+              K := K - Step;
+              if (I and -1024 <> 0) or (K + I >= Limit) then
+                Break;
+              Op := Code[I];
+              Continue;
+            end;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atMADDX then
+          begin
+            // MADDX
+            // The immediate is the number of the addend
+            X[Op and 63] := X[Integer(Op shr 24)] + X[(Op shr 6) and 63] * X[(Op shr 12) and 63];
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atANDSW then
+          begin
+            // ANDSW
+            Left := Int64(Integer(X[(Op shr 6) and 63] and X[(Op shr 12) and 63]));
+            Right := 0;
+            Kind := KindLogic;
+            X[Op and 63] := Left and Low32;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atANDSXI then
+          begin
+            // ANDSXI
+            Left := X[(Op shr 6) and 63] and Integer(Op shr 24);
+            Right := 0;
+            Kind := KindLogic;
+            X[Op and 63] := Left;
+            Op := Code[I];
+            Continue;
+          end;
+          // ORRW
+          X[Op and 63] := (X[(Op shr 6) and 63] or X[(Op shr 12) and 63]) and Low32;
+          Op := Code[I];
+          Continue;
+        end;
+        // NOP
+        Op := Code[I];
+        Continue;
+        // </generated loop>
+      end;
+    except
+      on ERangeError do
+        Missed := True;
+      on EGuestFault do
+      begin
+        PC := Base + (I shl 2) - 4; // for the message
+        raise;
+      end;
+    end;
+    Done := K + I;
+    if Missed then
+    begin
+      // A load or store of a page that has no memory yet, or of no page at all
+      PC := Base + (I shl 2) - 4;
+      var W := FMemory.Load32(PC);
+      if ((W shr 25) and 5) <> 4 then
+        raise Exception.Create('the instruction loop left an array');
       LoadStore(W);
       PC := PC + 4;
     end
-    else if (Group and 14) = 8 then
-    begin
-      Immediate(W);
-      PC := PC + 4;
-    end
-    else if (Group and 14) = 10 then
-    begin
-      if (W and Int64($FFE0001F)) = $D4000001 then
-      begin
-        PC := PC + 4;
-        Inc(Instructions, I);
-        Exit(True);
-      end;
-      Branch(W);
-    end
-    else if (Group and 7) = 5 then
-    begin
-      Register(W);
-      PC := PC + 4;
-    end
-    else if (Group and 7) = 7 then
-    begin
-      Vector(W);
-      PC := PC + 4;
-    end
+    else if Target >= 0 then
+      PC := Target
     else
-      Undefined(W);
+      PC := Base + (I shl 2);
   end;
-  Inc(Instructions, Count);
-  Result := False;
+  MakeFlags(Kind, Left, Right);
+  Inc(Instructions, Done);
+  Result := IsCall;
 end;
 
 function TCpu.Condition(Code: Integer): Boolean;
