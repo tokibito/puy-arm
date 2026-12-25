@@ -13,7 +13,13 @@ const run = async () => {
 };
 
 try {
+  // The button waits for the page to be ready, however slow a file is
+  await page.route("**/site.json", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await route.continue();
+  });
   await page.goto(url);
+  check(await page.isDisabled("#run"), "the button works before the page is ready");
   const hello = await run();
   check(hello.output.trim() === "Hello" && hello.status.includes("終了コード 0"), JSON.stringify(hello));
   console.log(hello.status);
@@ -27,9 +33,10 @@ try {
   const broken = await run();
   check(broken.output.includes("Missing") && broken.status.includes("終了コード 1"), JSON.stringify(broken));
 
-  await page.fill("#source", "begin while True do; end.");
+  await page.fill("#source", "program Endless; begin while True do; end.");
   await page.click("#run");
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(2000);
+  check(await page.isEnabled("#stop"), `it ended: ${await page.innerText("#output")}`);
   await page.click("#stop");
   check((await page.innerText("#status")) === "止めました", "the run did not stop");
 
