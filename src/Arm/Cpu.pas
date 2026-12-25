@@ -22,16 +22,28 @@ const
 
 type
   EUnimplemented = class(Exception);
+  // The instruction is undefined / uses the registers of floating point, which are turned off
+  EUndefinedFault = class(EGuestFault);
+  EVectorFault = class(EGuestFault);
+
+  TFaultKind = (Data, Instruction, Alignment, Undefined, Vector);
 
   TCpu = class(TRefObject)
-  private
+  protected
     FMemory: TGuestMemory;
     FNextFlush: Int64;
     // The result of a vector instruction before it goes to a register
     FLow: Int64;
     FHigh: Int64;
     FBits: TMemoryStream;
-    procedure Undefined(W: Int64);
+    // Instructions that use floating point fault (CPACR_EL1)
+    FVectorTrap: Boolean;
+    procedure Undefined(W: Int64); virtual;
+    // MSR, MRS, SYS, WFI, ERET, HVC, BRK ... at PC. True: the loop ends and goes on at PC, which
+    // this has set
+    function SystemOp(W: Int64): Boolean; virtual;
+    // The instruction at PC could not run. Raises, or sets PC to what handles it
+    procedure Faulted(Kind: TFaultKind; const Message: string); virtual;
     function Condition(Code: Integer): Boolean;
     function AddFlags(A, B: Int64; Carry: Integer; Wide: Boolean): Int64;
     procedure SetLogicFlags(Value: Int64; Wide: Boolean);
@@ -47,6 +59,7 @@ type
     procedure Register(W: Int64);
     procedure LoadStore(W: Int64);
     procedure LoadStorePair(W: Int64);
+    procedure LoadLiteral(W: Int64);
     procedure Exclusive(W: Int64);
     procedure Structures(W: Int64);
     procedure Vector(W: Int64);
@@ -84,6 +97,9 @@ type
     // The address that LDXR marked, or -1
     Reservation: Int64;
     Instructions: Int64;
+
+    // The word of the last SVC
+    CallWord: Int64;
 
     constructor Create(AMemory: TGuestMemory);
     // A copy of the registers, for clone
@@ -263,6 +279,8 @@ end;
 procedure TCpu.Slow(W: Int64);
 begin
   var Group := (W shr 25) and 15;
+  if FVectorTrap and (((Group and 7) = 7) or (((Group and 5) = 4) and ((W and $4000000) <> 0))) then
+    raise EVectorFault.Create('floating point is off');
   if (Group and 5) = 4 then
     LoadStore(W)
   else if (Group and 14) = 8 then
@@ -309,57 +327,58 @@ const
   opMRSTP = 19;
   opEORW = 20;
   opBLR = 21;
-  opANDSX = 22;
-  opSVC = 23;
-  opSLOWB = 24;
-  opSUBSW = 25;
-  opLSLWI = 26;
-  opANDSWI = 27;
-  opSUBSWI = 28;
-  opADDWI = 29;
-  opBR = 30;
-  opUBFX = 31;
-  opMOVW = 32;
-  opLDRBR = 33;
-  opB = 34;
-  opLDRW = 35;
-  opSLOWF = 36;
-  opCMPX = 37;
-  opCMPXI = 38;
-  opBNE = 39;
-  opBL = 40;
-  opCBNZX = 41;
-  opLDRH = 42;
-  opSTRB = 43;
-  opSTRH = 44;
-  opSXTW = 45;
-  opEORX = 46;
-  opPAGEEND = 47;
-  opORRX = 48;
-  opANDW = 49;
-  opTBNZ = 50;
-  opLDRX = 51;
-  opBEQ = 52;
-  opADDXL = 53;
-  opCMPWI = 54;
-  opSLOW = 55;
-  opADDX = 56;
-  opANDWI = 57;
-  opLSLXI = 58;
-  opCSELX = 59;
-  opCSINCW = 60;
-  opSUBW = 61;
-  opLDPXPOST = 62;
-  opANDXI = 63;
-  opLDRB = 64;
-  opLDPX = 65;
-  opCBZX = 66;
-  opSTPXPRE = 67;
-  opCBZW = 68;
-  opADDW = 69;
-  opSUBSXI = 70;
-  opTBZ = 71;
-  opLDRXR = 72;
+  opSYSTEM = 22;
+  opANDSX = 23;
+  opSVC = 24;
+  opSLOWB = 25;
+  opSUBSW = 26;
+  opLSLWI = 27;
+  opANDSWI = 28;
+  opSUBSWI = 29;
+  opADDWI = 30;
+  opBR = 31;
+  opUBFX = 32;
+  opMOVW = 33;
+  opLDRBR = 34;
+  opB = 35;
+  opLDRW = 36;
+  opSLOWF = 37;
+  opCMPX = 38;
+  opCMPXI = 39;
+  opBNE = 40;
+  opBL = 41;
+  opCBNZX = 42;
+  opLDRH = 43;
+  opSTRB = 44;
+  opSTRH = 45;
+  opSXTW = 46;
+  opEORX = 47;
+  opPAGEEND = 48;
+  opORRX = 49;
+  opANDW = 50;
+  opTBNZ = 51;
+  opLDRX = 52;
+  opBEQ = 53;
+  opADDXL = 54;
+  opCMPWI = 55;
+  opSLOW = 56;
+  opADDX = 57;
+  opANDWI = 58;
+  opLSLXI = 59;
+  opCSELX = 60;
+  opCSINCW = 61;
+  opSUBW = 62;
+  opLDPXPOST = 63;
+  opANDXI = 64;
+  opLDRB = 65;
+  opLDPX = 66;
+  opCBZX = 67;
+  opSTPXPRE = 68;
+  opCBZW = 69;
+  opADDW = 70;
+  opSUBSXI = 71;
+  opTBZ = 72;
+  opLDRXR = 73;
   atUNDECODED = Int64(0) shl 56;
   atSTPX = Int64(1) shl 56;
   atMOVX = Int64(2) shl 56;
@@ -382,62 +401,63 @@ const
   atMRSTP = Int64(19) shl 56;
   atEORW = Int64(20) shl 56;
   atBLR = Int64(21) shl 56;
-  atANDSX = Int64(22) shl 56;
-  atSVC = Int64(23) shl 56;
-  atSLOWB = Int64(24) shl 56;
-  atSUBSW = Int64(25) shl 56;
-  atLSLWI = Int64(26) shl 56;
-  atANDSWI = Int64(27) shl 56;
-  atSUBSWI = Int64(28) shl 56;
-  atADDWI = Int64(29) shl 56;
-  atBR = Int64(30) shl 56;
-  atUBFX = Int64(31) shl 56;
-  atMOVW = Int64(32) shl 56;
-  atLDRBR = Int64(33) shl 56;
-  atB = Int64(34) shl 56;
-  atLDRW = Int64(35) shl 56;
-  atSLOWF = Int64(36) shl 56;
-  atCMPX = Int64(37) shl 56;
-  atCMPXI = Int64(38) shl 56;
-  atBNE = Int64(39) shl 56;
-  atBL = Int64(40) shl 56;
-  atCBNZX = Int64(41) shl 56;
-  atLDRH = Int64(42) shl 56;
-  atSTRB = Int64(43) shl 56;
-  atSTRH = Int64(44) shl 56;
-  atSXTW = Int64(45) shl 56;
-  atEORX = Int64(46) shl 56;
-  atPAGEEND = Int64(47) shl 56;
-  atORRX = Int64(48) shl 56;
-  atANDW = Int64(49) shl 56;
-  atTBNZ = Int64(50) shl 56;
-  atLDRX = Int64(51) shl 56;
-  atBEQ = Int64(52) shl 56;
-  atADDXL = Int64(53) shl 56;
-  atCMPWI = Int64(54) shl 56;
-  atSLOW = Int64(55) shl 56;
-  atADDX = Int64(56) shl 56;
-  atANDWI = Int64(57) shl 56;
-  atLSLXI = Int64(58) shl 56;
-  atCSELX = Int64(59) shl 56;
-  atCSINCW = Int64(60) shl 56;
-  atSUBW = Int64(61) shl 56;
-  atLDPXPOST = Int64(62) shl 56;
-  atANDXI = Int64(63) shl 56;
-  atLDRB = Int64(64) shl 56;
-  atLDPX = Int64(65) shl 56;
-  atCBZX = Int64(66) shl 56;
-  atSTPXPRE = Int64(67) shl 56;
-  atCBZW = Int64(68) shl 56;
-  atADDW = Int64(69) shl 56;
-  atSUBSXI = Int64(70) shl 56;
-  atTBZ = Int64(71) shl 56;
-  atLDRXR = Int64(72) shl 56;
+  atSYSTEM = Int64(22) shl 56;
+  atANDSX = Int64(23) shl 56;
+  atSVC = Int64(24) shl 56;
+  atSLOWB = Int64(25) shl 56;
+  atSUBSW = Int64(26) shl 56;
+  atLSLWI = Int64(27) shl 56;
+  atANDSWI = Int64(28) shl 56;
+  atSUBSWI = Int64(29) shl 56;
+  atADDWI = Int64(30) shl 56;
+  atBR = Int64(31) shl 56;
+  atUBFX = Int64(32) shl 56;
+  atMOVW = Int64(33) shl 56;
+  atLDRBR = Int64(34) shl 56;
+  atB = Int64(35) shl 56;
+  atLDRW = Int64(36) shl 56;
+  atSLOWF = Int64(37) shl 56;
+  atCMPX = Int64(38) shl 56;
+  atCMPXI = Int64(39) shl 56;
+  atBNE = Int64(40) shl 56;
+  atBL = Int64(41) shl 56;
+  atCBNZX = Int64(42) shl 56;
+  atLDRH = Int64(43) shl 56;
+  atSTRB = Int64(44) shl 56;
+  atSTRH = Int64(45) shl 56;
+  atSXTW = Int64(46) shl 56;
+  atEORX = Int64(47) shl 56;
+  atPAGEEND = Int64(48) shl 56;
+  atORRX = Int64(49) shl 56;
+  atANDW = Int64(50) shl 56;
+  atTBNZ = Int64(51) shl 56;
+  atLDRX = Int64(52) shl 56;
+  atBEQ = Int64(53) shl 56;
+  atADDXL = Int64(54) shl 56;
+  atCMPWI = Int64(55) shl 56;
+  atSLOW = Int64(56) shl 56;
+  atADDX = Int64(57) shl 56;
+  atANDWI = Int64(58) shl 56;
+  atLSLXI = Int64(59) shl 56;
+  atCSELX = Int64(60) shl 56;
+  atCSINCW = Int64(61) shl 56;
+  atSUBW = Int64(62) shl 56;
+  atLDPXPOST = Int64(63) shl 56;
+  atANDXI = Int64(64) shl 56;
+  atLDRB = Int64(65) shl 56;
+  atLDPX = Int64(66) shl 56;
+  atCBZX = Int64(67) shl 56;
+  atSTPXPRE = Int64(68) shl 56;
+  atCBZW = Int64(69) shl 56;
+  atADDW = Int64(70) shl 56;
+  atSUBSXI = Int64(71) shl 56;
+  atTBZ = Int64(72) shl 56;
+  atLDRXR = Int64(73) shl 56;
 // </generated numbers>
 {$IFDEF COUNT_OPS}
   // <generated names>
   OpNames =
-      'UNDECODED STPX MOVX ADDXI NOP ORRW ANDSXI ANDSW MADDX CBNZW STRX BCOND SET CSELW CMPW STRW SUBX ANDX SUBSX MRSTP EORW BLR ANDSX SVC SLOWB SUBSW LSLWI ANDSWI SUBSWI ADDWI BR UBFX MOVW LDRBR B LDRW SLOWF CMPX CMPXI BNE BL CBNZX LDRH STRB STRH SXTW EORX PAGEEND ORRX ANDW TBNZ LDRX BEQ ADDXL CMPWI SLOW ADDX ANDWI LSLXI CSELX CSINCW SUBW LDPXPOST ANDXI LDRB LDPX CBZX STPXPRE CBZW ADDW SUBSXI TBZ LDRXR';
+      'UNDECODED STPX MOVX ADDXI NOP ORRW ANDSXI ANDSW MADDX CBNZW STRX BCOND SET CSELW CMPW STRW SUBX ANDX SUBSX MRSTP EORW BLR SYSTEM ANDSX SVC SLOWB SUBSW LSLWI ANDSWI SUBSWI ADDWI BR UBFX MOVW LDRBR B LDRW SLOWF CMPX CMPXI BNE BL CBNZX LDRH STRB STRH SXTW EORX PAGEEND ORRX ANDW TBNZ LDRX BEQ ADDXL CMPWI SLOW ADDX ANDWI LSLXI CSELX CSINCW SUBW LDPXPOST ANDXI LDRB LDPX CBZX STPXPRE CBZW ADDW SUBSXI TBZ LDRXR';
 // </generated names>
 {$ENDIF}
 
@@ -520,7 +540,7 @@ begin
   begin
     Result := atSLOWB or W;
     if (W and $FFE0001F) = $D4000001 then
-      Exit(atSVC);
+      Exit(atSVC or W);
     if (W and $7C000000) = $14000000 then
     begin
       Result := atB;
@@ -563,10 +583,14 @@ begin
       Exit(Pack(atBR, 0, Rn, 0, 0));
     if (W and $FFFFFC1F) = $D63F0000 then
       Exit(Pack(atBLR, 0, Rn, 0, 0));
-    if (W and $FFFFF01F) = $D503201F then
+    // HINT but WFI; DSB, DMB, ISB but CLREX
+    if (((W and $FFFFF01F) = $D503201F) and (W <> $D503207F)) or
+        (((W and $FFFFF01F) = $D503301F) and ((W and $E0) >= $80)) then
       Exit(atNOP);
     if (W and $FFFFFFE0) = $D53BD040 then
       Exit(Pack(atMRSTP, Written(Rd), 0, 0, 0));
+    if ((W and $FFC00000) = $D5000000) or ((W and $FF000000) = $D4000000) or (W = $D69F03E0) then
+      Exit(atSYSTEM or W);
     Exit;
   end;
 
@@ -858,6 +882,12 @@ const
   // Not the address of an instruction (that of one may be negative)
   NoTarget: Int64 = 1;
 
+// The instruction of this index in the words of a page
+function Fetch(const Words: TArray<Int64>; Index: Int64): Int64;
+begin
+  Result := (Words[Index shr 1] shr ((Index and 1) shl 5)) and Low32;
+end;
+
 function TCpu.Run(Count: Integer): Boolean;
 begin
   // Locals only in the loop: a register of the VM for each
@@ -878,11 +908,17 @@ begin
   var Left: Int64 := 0;
   var Right: Int64 := 0;
   var IsCall := False;
-  while (Done < Limit) and not IsCall do
+  var Stopped := False;
+  while (Done < Limit) and not Stopped do
   begin
     var Base := PC and -4096;
     if (PC and 3) <> 0 then
-      raise EGuestFault.Create('no instruction at this address');
+    begin
+      MakeFlags(Kind, Left, Right);
+      Kind := KindFlags;
+      Faulted(TFaultKind.Alignment, 'no instruction at this address');
+      Break;
+    end;
     var CodePage := PC shr 12;
     var Physical: Integer;
     if ExecTags[CodePage and TlbMask] = CodePage then
@@ -891,8 +927,15 @@ begin
     begin
       Physical := FMemory.MissExec(PC);
       if Physical < 0 then
-        raise EGuestFault.Create('no instruction at this address');
+      begin
+        MakeFlags(Kind, Left, Right);
+        Kind := KindFlags;
+        Faulted(TFaultKind.Instruction, 'no instruction at this address');
+        Break;
+      end;
     end;
+    var Memory := FMemory.Physical;
+    var Words := Memory[Physical];
     var Pool := FMemory.Code;
     var Code := Pool[Physical];
     if Code = nil then
@@ -906,6 +949,9 @@ begin
     var K := Done - I;
     var Target := NoTarget;
     var Missed := False;
+    var Failed := False;
+    var FaultKind := TFaultKind.Data;
+    var Problem: string := '';
     try
       var Op := Code[I];
       while True do
@@ -988,7 +1034,7 @@ begin
                   Continue;
                 end;
                 PC := Base + (I shl 2) - 4;
-                Slow(FMemory.Load32(PC));
+                Slow(Fetch(Words, I - 1));
                 Op := Code[I];
                 Continue;
               end;
@@ -1084,7 +1130,7 @@ begin
                   Continue;
                 end;
                 PC := Base + (I shl 2) - 4;
-                Slow(FMemory.Load32(PC));
+                Slow(Fetch(Words, I - 1));
                 Op := Code[I];
                 Continue;
               end;
@@ -1162,7 +1208,7 @@ begin
                   Continue;
                 end;
                 PC := Base + (I shl 2) - 4;
-                Slow(FMemory.Load32(PC));
+                Slow(Fetch(Words, I - 1));
                 Op := Code[I];
                 Continue;
               end;
@@ -1482,13 +1528,13 @@ begin
                 Continue;
               end;
               PC := Base + (I shl 2) - 4;
-              Slow(FMemory.Load32(PC));
+              Slow(Fetch(Words, I - 1));
               Op := Code[I];
               Continue;
             end;
             // UNDECODED
             PC := Base + (I shl 2) - 4;
-            Code[I - 1] := Decode(FMemory.Load32(PC));
+            Code[I - 1] := Decode(Fetch(Words, I - 1));
             I := I - 1;
             Op := Code[I];
             Continue;
@@ -1615,35 +1661,44 @@ begin
             Op := Code[I];
             Continue;
           end;
-          if Op >= atBLR then
+          if Op < atBLR then
           begin
-            if Op >= atSUBSW then
+            // EORW
+            X[Op and 63] := (X[(Op shr 6) and 63] xor X[(Op shr 12) and 63]) and Low32;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atSUBSW then
+          begin
+            // SUBSW
+            Left := Int64(Integer(X[(Op shr 6) and 63]));
+            Right := Int64(Integer(X[(Op shr 12) and 63]));
+            Kind := KindNarrow;
+            X[Op and 63] := (Left - Right) and Low32;
+            Op := Code[I];
+            Continue;
+          end;
+          if Op >= atSYSTEM then
+          begin
+            if Op >= atSLOWB then
             begin
-              // SUBSW
-              Left := Int64(Integer(X[(Op shr 6) and 63]));
-              Right := Int64(Integer(X[(Op shr 12) and 63]));
-              Kind := KindNarrow;
-              X[Op and 63] := (Left - Right) and Low32;
-              Op := Code[I];
-              Continue;
+              // SLOWB
+              // It sets PC
+              PC := Base + (I shl 2) - 4;
+              Branch(Op and Low32);
+              Target := PC;
+              Break;
+            end;
+            if Op >= atSVC then
+            begin
+              // SVC
+              CallWord := Op and Low32;
+              IsCall := True;
+              Stopped := True;
+              Break;
             end;
             if Op >= atANDSX then
             begin
-              if Op >= atSLOWB then
-              begin
-                // SLOWB
-                // It sets PC
-                PC := Base + (I shl 2) - 4;
-                Branch(Op and Low32);
-                Target := PC;
-                Break;
-              end;
-              if Op >= atSVC then
-              begin
-                // SVC
-                IsCall := True;
-                Break;
-              end;
               // ANDSX
               Left := X[(Op shr 6) and 63] and X[(Op shr 12) and 63];
               Right := 0;
@@ -1652,15 +1707,27 @@ begin
               Op := Code[I];
               Continue;
             end;
-            // BLR
-            Target := X[(Op shr 6) and 63];
-            X[30] := Base + (I shl 2);
-            Break;
+            // SYSTEM
+            // It may change what the loop holds in locals (the TLB, the exception level): then it leaves
+            if Kind <> KindFlags then
+            begin
+              MakeFlags(Kind, Left, Right);
+              Kind := KindFlags;
+            end;
+            PC := Base + (I shl 2) - 4;
+            if SystemOp(Op and Low32) then
+            begin
+              Target := PC;
+              Stopped := True;
+              Break;
+            end;
+            Op := Code[I];
+            Continue;
           end;
-          // EORW
-          X[Op and 63] := (X[(Op shr 6) and 63] xor X[(Op shr 12) and 63]) and Low32;
-          Op := Code[I];
-          Continue;
+          // BLR
+          Target := X[(Op shr 6) and 63];
+          X[30] := Base + (I shl 2);
+          Break;
         end;
         if Op >= atBCOND then
         begin
@@ -1756,27 +1823,44 @@ begin
         // </generated loop>
       end;
     except
-      on EGuestFault do
+      on E: EGuestFault do
       begin
-        PC := Base + (I shl 2) - 4; // for the message
-        raise;
+        Failed := True;
+        Problem := E.Message;
+        if E is EUndefinedFault then
+          FaultKind := TFaultKind.Undefined
+        else if E is EVectorFault then
+          FaultKind := TFaultKind.Vector;
       end;
     end;
     Done := K + I;
     if Missed then
     begin
-      // A fault: the general code raises it
+      // A fault or a device: the general code finds out
       PC := Base + (I shl 2) - 4;
-      var W := FMemory.Load32(PC);
-      if ((W shr 25) and 5) <> 4 then
-        raise Exception.Create('the instruction loop left an array');
-      LoadStore(W);
-      PC := PC + 4;
+      try
+        LoadStore(Fetch(Words, I - 1));
+        PC := PC + 4;
+      except
+        on E: EGuestFault do
+        begin
+          Failed := True;
+          Problem := E.Message;
+        end;
+      end;
     end
     else if Target <> NoTarget then
       PC := Target
     else
       PC := Base + (I shl 2);
+    if Failed then
+    begin
+      PC := Base + (I shl 2) - 4;
+      MakeFlags(Kind, Left, Right);
+      Kind := KindFlags;
+      Faulted(FaultKind, Problem);
+      Stopped := True;
+    end;
   end;
   MakeFlags(Kind, Left, Right);
   Inc(Instructions, Done);
@@ -2076,9 +2160,17 @@ begin
     PC := Target;
     Exit;
   end;
+  Undefined(W);
+end;
+
+function TCpu.SystemOp(W: Int64): Boolean;
+begin
+  Result := False;
   var Rt := Integer(W and 31);
-  if ((W and $FFFFF01F) = $D503201F) or ((W and $FFFFF0FF) = $D50330BF) then
-    // HINT (the pointer authentication in it does nothing on this CPU); DMB
+  if W = $D503207F then
+    // WFI: a hint here
+  else if (W and $FFFFF0FF) = $D503305F then
+    Reservation := -1 // CLREX
   else if (W and $FFFFFFE0) = $D53BD040 then
   begin
     // MRS TPIDR_EL0
@@ -2097,7 +2189,11 @@ begin
     ZeroBlock(X[Rt])
   else
     Undefined(W);
-  PC := PC + 4;
+end;
+
+procedure TCpu.Faulted(Kind: TFaultKind; const Message: string);
+begin
+  raise EGuestFault.Create(Message);
 end;
 
 procedure TCpu.Register(W: Int64);
@@ -2407,6 +2503,8 @@ begin
       Exclusive(W)
     else if (W and $BE000000) = $0C000000 then
       Structures(W)
+    else if (W and $3B000000) = $18000000 then
+      LoadLiteral(W)
     else
       Undefined(W);
     Exit;
@@ -2435,7 +2533,18 @@ begin
     var Imm := SignExtend((W shr 12) and $1FF, 9);
     var Mode := (W shr 10) and 3;
     if Mode = 2 then
-      Undefined(W);
+    begin
+      // LDTR, STTR: as LDUR and STUR
+      if IsVector then
+        Undefined(W);
+      FMemory.BeginUnprivileged;
+      try
+        LoadStore(W and not $800);
+      finally
+        FMemory.EndUnprivileged;
+      end;
+      Exit;
+    end;
     After := Address + Imm;
     WriteBack := Mode <> 0;
     if Mode <> 1 then
@@ -2499,6 +2608,29 @@ begin
   end;
   if WriteBack then
     X[Rn] := After;
+end;
+
+// LDR and LDRSW from an address near PC
+procedure TCpu.LoadLiteral(W: Int64);
+begin
+  var Rt := Integer(W and 31);
+  var Op := Integer((W shr 30) and 3);
+  var Address := PC + SignExtend((W shr 5) and $7FFFF, 19) * 4;
+  if (W and $4000000) <> 0 then
+  begin
+    if Op = 3 then
+      Undefined(W);
+    LoadVector(Rt, 2 + Op, Address);
+    Exit;
+  end;
+  if (Op = 3) or (Rt = 31) then
+    Exit; // PRFM
+  if Op = 1 then
+    X[Rt] := FMemory.Load64(Address)
+  else if Op = 2 then
+    X[Rt] := SignExtend(FMemory.Load32(Address), 32)
+  else
+    X[Rt] := FMemory.Load32(Address);
 end;
 
 procedure TCpu.LoadStorePair(W: Int64);

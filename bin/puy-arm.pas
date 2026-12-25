@@ -6,6 +6,7 @@ uses
   Arm.Cpu,
   Arm.Elf,
   Arm.Files,
+  Arm.Machine,
   Arm.Memory,
   Arm.Process,
   Puy.Net.HttpClient,
@@ -17,7 +18,8 @@ uses
   System.SysUtils;
 
 const
-  Usage = 'usage: puy-arm [--stats] <arm64 program> [arguments...]';
+  Usage = 'usage: puy-arm [--stats] <arm64 program> [arguments...]'#10 +
+      '       puy-arm [--stats] --kernel <image>';
 
 function IsProgram(const Path: string): Boolean;
 begin
@@ -107,7 +109,51 @@ begin
   Environment := Environment + ['PUY_HOME=' + Temporary + '/home', 'TMPDIR=' + Temporary];
 end;
 
+// A program that runs without an operating system
+procedure RunKernel(const Image: string);
 begin
+  var Watch := TStopwatch.StartNew;
+  var Machine := TMachine.Create(128 * 1024 * 1024);
+  var Code := 0;
+  try
+    Machine.LoadKernel(TFile.ReadAllBytes(Image));
+    Machine.Run;
+  except
+    on E: Exception do
+    begin
+      WriteLn(ErrOutput, 'puy-arm: ', Machine.Location, ': ', E.Message);
+      Code := 125;
+    end;
+  end;
+  if ParamStr(1) = '--stats' then
+  begin
+    var Milliseconds := Watch.ElapsedMilliseconds + 1;
+    WriteLn(
+      ErrOutput,
+      Format(
+        'puy-arm: %d instructions, %d ms, %.2f million/s, %d pages',
+        [
+          Machine.Cpu.Instructions,
+          Milliseconds,
+          Machine.Cpu.Instructions / Milliseconds / 1000,
+          Machine.Memory.TouchedPages
+        ]
+      )
+    );
+    WriteLn(
+      ErrOutput,
+      Format(
+        'puy-arm: TLB misses: %d loads, %d stores, %d instructions',
+        [Machine.Memory.Misses[0], Machine.Memory.Misses[1], Machine.Memory.Misses[2]]
+      )
+    );
+  end;
+  Halt(Code);
+end;
+
+begin
+  if (ParamCount >= 2) and (ParamStr(ParamCount - 1) = '--kernel') then
+    RunKernel(ParamStr(ParamCount));
   var Watch := TStopwatch.StartNew;
   var Code := 0;
   var Process: TGuestProcess := nil;

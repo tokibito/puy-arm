@@ -42,7 +42,7 @@ const
   SlowLines =
       'PC := Base + (I shl 2) - 4;'#10'Slow(Op and Low32);'#10'Op := Code[I];'#10'Continue;';
   RedoLines =
-      'PC := Base + (I shl 2) - 4;'#10'Slow(FMemory.Load32(PC));'#10'Op := Code[I];'#10'Continue;';
+      'PC := Base + (I shl 2) - 4;'#10'Slow(Fetch(Words, I - 1));'#10'Op := Code[I];'#10'Continue;';
   // K + I, the number of instructions, stays the same
   JumpLines = 'var Step := {IMM} - 1;'#10'I := I + Step;'#10'K := K - Step;'#10 +
       'if (I and -1024 <> 0) or (K + I >= Limit) then'#10'  Break;'#10 + NextLines;

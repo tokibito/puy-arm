@@ -45,10 +45,22 @@ puy-arm --stats puy run tests/programs/calc.pas    # 終わりに命令数と速
 | `src/Arm/Files.pas` | この計算機のファイルと、ブラウザー用のメモリー上のファイル |
 | `web/` | ページ。エミュレーターは Worker で動く |
 
+## システムモード（作りかけ）
+
+`puy-arm --kernel <image>` は、OS のないプログラムを EL1 で動かす。RAM は 0x40000000 から 128 MiB、イメージは
+0x40080000 に置く。あるのは、EL0 と EL1、例外、ページテーブル、シリアルの出力、PSCI の電源オフだけで、割り込みと
+タイマーはまだない。Linux は動かない。
+
+| 場所 | 内容 |
+| --- | --- |
+| `src/Arm/Mmu.pas` | 物理メモリーとデバイス、アドレス変換、EL ごとの TLB |
+| `src/Arm/System.pas` | システムレジスター、例外の出入り、特権命令 |
+| `src/Arm/Machine.pas` | RAM、シリアル、ファームウェア |
+
 ## テスト
 
 ```
-sudo apt-get install -y qemu-user-static gcc-aarch64-linux-gnu
+sudo apt-get install -y qemu-user-static qemu-system-arm gcc-aarch64-linux-gnu
 scripts/build-tests.sh          # 比較に使うゲストのプログラムを作る
 puy build && puy test           # qemu-aarch64-static と結果を比べる
 scripts/build-site.sh           # site/ に静的ファイル一式を作る

@@ -335,8 +335,24 @@ end;
 {NEXT}
 @op MRSTP
 X[{D}] := ThreadPointer;
+@op SYSTEM
+# It may change what the loop holds in locals (the TLB, the exception level): then it leaves
+if Kind <> KindFlags then
+begin
+  MakeFlags(Kind, Left, Right);
+  Kind := KindFlags;
+end;
+PC := Base + (I shl 2) - 4;
+if SystemOp(Op and Low32) then
+begin
+  Target := PC;
+  Stopped := True;
+  Break;
+end;
 @op SVC
+CallWord := Op and Low32;
 IsCall := True;
+Stopped := True;
 Break;
 @op PAGEEND
 # Not an instruction: what is behind the last one of the page
@@ -360,5 +376,5 @@ Target := PC;
 Break;
 @op UNDECODED
 PC := Base + (I shl 2) - 4;
-Code[I - 1] := Decode(FMemory.Load32(PC));
+Code[I - 1] := Decode(Fetch(Words, I - 1));
 I := I - 1;

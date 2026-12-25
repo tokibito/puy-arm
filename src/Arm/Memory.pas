@@ -48,7 +48,7 @@ type
   end;
 
   TGuestMemory = class(TRefObject)
-  private
+  protected
     // The little-endian 64-bit words of each physical page
     FPhysical: TArray<TArray<Int64>>;
     // The decoded instructions of a physical page, for Arm.Cpu; nil until it runs
@@ -83,11 +83,17 @@ type
     // Walks the page tables: the entry (with the address of the 4 KiB page also for a block), or 0
     function Walk(Address: Int64): Int64;
     // Brings the page into the TLB. False: a fault
-    function MissRead(Address: Int64): Boolean;
-    function MissWrite(Address: Int64): Boolean;
+    function MissRead(Address: Int64): Boolean; virtual;
+    function MissWrite(Address: Int64): Boolean; virtual;
     // The physical page to run, or -1: a fault
-    function MissExec(Address: Int64): Integer;
-    procedure FlushTlb;
+    function MissExec(Address: Int64): Integer; virtual;
+    // What a load or store does whose page MissRead or MissWrite refused: a fault, or a device
+    function MissedLoad(Address: Int64; Size: Integer): Int64; virtual;
+    procedure MissedStore(Address: Int64; Size: Integer; Value: Int64); virtual;
+    // LDTR and STTR access memory with the rights of EL0
+    procedure BeginUnprivileged; virtual;
+    procedure EndUnprivileged; virtual;
+    procedure FlushTlb; virtual;
     // A free physical page, full of zeros
     function NewPage: Integer;
     // Sets the pages that hold these addresses; Prot is PROT_*
@@ -448,12 +454,31 @@ begin
   Result := True;
 end;
 
+function TGuestMemory.MissedLoad(Address: Int64; Size: Integer): Int64;
+begin
+  Result := 0;
+  raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+end;
+
+procedure TGuestMemory.MissedStore(Address: Int64; Size: Integer; Value: Int64);
+begin
+  raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+end;
+
+procedure TGuestMemory.BeginUnprivileged;
+begin
+end;
+
+procedure TGuestMemory.EndUnprivileged;
+begin
+end;
+
 function TGuestMemory.Load8(Address: Int64): Int64;
 begin
   var Page := Address shr 12;
   var Way := Page and TlbMask;
   if (FReadTags[Way] <> Page) and not MissRead(Address) then
-    raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+    Exit(MissedLoad(Address, 1));
   Result := (FTlbPages[Way][(Address and 4095) shr 3] shr ((Address and 7) shl 3)) and 255;
 end;
 
@@ -464,7 +489,7 @@ begin
   var Page := Address shr 12;
   var Way := Page and TlbMask;
   if (FReadTags[Way] <> Page) and not MissRead(Address) then
-    raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+    Exit(MissedLoad(Address, 2));
   Result := (FTlbPages[Way][(Address and 4095) shr 3] shr ((Address and 7) shl 3)) and $FFFF;
 end;
 
@@ -475,7 +500,7 @@ begin
   var Page := Address shr 12;
   var Way := Page and TlbMask;
   if (FReadTags[Way] <> Page) and not MissRead(Address) then
-    raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+    Exit(MissedLoad(Address, 4));
   Result := (FTlbPages[Way][(Address and 4095) shr 3] shr ((Address and 7) shl 3)) and $FFFFFFFF;
 end;
 
@@ -490,7 +515,7 @@ begin
   var Page := Address shr 12;
   var Way := Page and TlbMask;
   if (FReadTags[Way] <> Page) and not MissRead(Address) then
-    raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+    Exit(MissedLoad(Address, 8));
   Result := FTlbPages[Way][(Address and 4095) shr 3];
 end;
 
@@ -499,7 +524,10 @@ begin
   var Page := Address shr 12;
   var Way := Page and TlbMask;
   if (FWriteTags[Way] <> Page) and not MissWrite(Address) then
-    raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+  begin
+    MissedStore(Address, 1, Value);
+    Exit;
+  end;
   var At := (Address and 4095) shr 3;
   var Shift := (Address and 7) shl 3;
   FTlbPages[Way][At] := (FTlbPages[Way][At] and not (Int64(255) shl Shift)) or
@@ -517,7 +545,10 @@ begin
   var Page := Address shr 12;
   var Way := Page and TlbMask;
   if (FWriteTags[Way] <> Page) and not MissWrite(Address) then
-    raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+  begin
+    MissedStore(Address, 2, Value);
+    Exit;
+  end;
   var At := (Address and 4095) shr 3;
   var Shift := (Address and 7) shl 3;
   FTlbPages[Way][At] := (FTlbPages[Way][At] and not (Int64($FFFF) shl Shift)) or
@@ -535,7 +566,10 @@ begin
   var Page := Address shr 12;
   var Way := Page and TlbMask;
   if (FWriteTags[Way] <> Page) and not MissWrite(Address) then
-    raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+  begin
+    MissedStore(Address, 4, Value);
+    Exit;
+  end;
   var At := (Address and 4095) shr 3;
   var Shift := (Address and 7) shl 3;
   FTlbPages[Way][At] := (FTlbPages[Way][At] and not (Int64($FFFFFFFF) shl Shift)) or
@@ -553,7 +587,10 @@ begin
   var Page := Address shr 12;
   var Way := Page and TlbMask;
   if (FWriteTags[Way] <> Page) and not MissWrite(Address) then
-    raise EGuestFault.Create(Format('no memory at 0x%x', [Address]));
+  begin
+    MissedStore(Address, 8, Value);
+    Exit;
+  end;
   FTlbPages[Way][(Address and 4095) shr 3] := Value;
 end;
 
