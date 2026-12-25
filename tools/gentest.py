@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes an assembly program that runs random variants of the instructions in
-tests/data/instructions.txt on random registers, and prints the registers after each one and the
+tests/data/instructions.txt (what Puy uses) and families.txt (the rest of what puy-arm has) on random registers, and prints the registers after each one and the
 memory at the end: gentest.py <seed> <variants of each form> <output.S> <output.txt>
 
 The .txt names the instruction of each record. X0 to X25 are free; X26 is an index, X27 the
@@ -68,8 +68,8 @@ def uses_reserved(name, operands):
 
 def choose(variants):
     samples = []
-    with open("tests/data/instructions.txt") as f:
-        for line in f:
+    for path in ("tests/data/instructions.txt", "tests/data/families.txt"):
+        for line in open(path):
             name, words = line.split("|")
             if name.split()[0] not in LEFT_OUT:
                 samples.append((name.strip(), [int(w, 16) for w in words.split()]))

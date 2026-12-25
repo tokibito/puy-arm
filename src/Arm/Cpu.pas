@@ -54,8 +54,14 @@ type
     function Lane(R, Size, Index: Integer): Int64;
     procedure SetLane(Size, Index: Integer; Value: Int64);
     procedure Finish(R, Quad: Integer);
+    function LoadSized(Address: Int64; Size: Integer): Int64;
+    procedure StoreSized(Address: Int64; Size: Integer; Value: Int64);
     procedure LoadVector(R, Size: Integer; Address: Int64);
     procedure StoreVector(R, Size: Integer; Address: Int64);
+    function Widen(R: Integer; IsDouble: Boolean): Int64;
+    procedure PutFloat(R: Integer; Bits: Int64; IsDouble: Boolean);
+    function Arithmetic(Op: Integer; A, B: Int64): Int64;
+    procedure Compare(A, B: Int64);
     function ToDouble(Bits: Int64): Double;
     function FromDouble(const Value: Double): Int64;
   public
@@ -738,11 +744,19 @@ begin
       A := A and Low32;
       B := B and Low32;
     end
-    else if (Group = 14) and Wide then
+    else if ((Group = 14) or (Group = 10)) and Wide then
     begin
-      // UMULH
+      // UMULH, SMULH
+      R := MultiplyHigh(A, B);
+      if Group = 10 then
+      begin
+        if A < 0 then
+          R := R - B;
+        if B < 0 then
+          R := R - A;
+      end;
       if Rd <> 31 then
-        X[Rd] := MultiplyHigh(A, B);
+        X[Rd] := R;
       Exit;
     end
     else if Group <> 8 then
@@ -776,7 +790,19 @@ begin
   else if (Group = 6) and (Op = 0) then
   begin
     var Kind := (W shr 10) and 63;
-    if Kind = 2 then
+    if Kind = 3 then
+    begin
+      // SDIV; the lowest number by -1 stays what it is
+      var A := SignExtend(X[Rn], Bits);
+      var B := SignExtend(X[Rm], Bits);
+      if B = 0 then
+        R := 0
+      else if B = -1 then
+        R := -A
+      else
+        R := A div B;
+    end
+    else if Kind = 2 then
     begin
       // UDIV
       var A := X[Rn] and Ones(Bits);
@@ -804,6 +830,30 @@ begin
     R := R and Low32;
   if Rd <> 31 then
     X[Rd] := R;
+end;
+
+function TCpu.LoadSized(Address: Int64; Size: Integer): Int64;
+begin
+  if Size = 3 then
+    Result := FMemory.Load64(Address)
+  else if Size = 2 then
+    Result := FMemory.Load32(Address)
+  else if Size = 1 then
+    Result := FMemory.Load16(Address)
+  else
+    Result := FMemory.Load8(Address);
+end;
+
+procedure TCpu.StoreSized(Address: Int64; Size: Integer; Value: Int64);
+begin
+  if Size = 3 then
+    FMemory.Store64(Address, Value)
+  else if Size = 2 then
+    FMemory.Store32(Address, Value)
+  else if Size = 1 then
+    FMemory.Store16(Address, Value)
+  else
+    FMemory.Store8(Address, Value);
 end;
 
 procedure TCpu.LoadVector(R, Size: Integer; Address: Int64);
@@ -1074,7 +1124,7 @@ begin
     FMemory.Store8(Address, X[Rt]);
 end;
 
-// LD1, ST1 (whole registers; one S lane) and ST2 of bytes
+// LD1 to LD4 and ST1 to ST4 of whole registers, LD1 and ST1 of one lane
 procedure TCpu.Structures(W: Int64);
 begin
   var Rt := Integer(W and 31);
@@ -1084,24 +1134,37 @@ begin
   var Quad := Integer((W shr 30) and 1);
   var IsLoad := (W and $400000) <> 0;
   var Address := X[Rn];
-  var Op := (W shr 12) and 15;
   var Bytes: Integer;
+  if (W and $200000) <> 0 then
+    Undefined(W);
   if (W and $1000000) <> 0 then
   begin
-    // One lane: LD1 {Vt.S}[index]
-    if (W and $60EC00) <> $408000 then
+    // One lane. Its number is in Q, S and size, less the bits that the size of the lane takes
+    var Op := (W shr 13) and 7;
+    var Index := Quad * 8 + Integer((W shr 10) and 7);
+    var Size := Integer(Op shr 1);
+    if ((Op and 1) <> 0) or (Size = 3) then
       Undefined(W);
-    var Index := Quad * 2 + Integer((W shr 12) and 1);
-    FLow := VLow[Rt];
-    FHigh := VHigh[Rt];
-    SetLane(2, Index, FMemory.Load32(Address));
-    Finish(Rt, 1);
-    Bytes := 4;
+    if (Size = 2) and ((Index and 3) = 1) then
+      Size := 3;
+    if ((Size = 3) and ((Index and 7) <> 1)) or
+        ((Size < 3) and ((Index and Integer(Ones(Size))) <> 0)) then
+      Undefined(W);
+    Index := Index shr Size;
+    Bytes := 1 shl Size;
+    if IsLoad then
+    begin
+      FLow := VLow[Rt];
+      FHigh := VHigh[Rt];
+      SetLane(Size, Index, LoadSized(Address, Size));
+      Finish(Rt, 1);
+    end
+    else
+      StoreSized(Address, Size, Lane(Rt, Size, Index));
   end
   else
   begin
-    if (W and $200000) <> 0 then
-      Undefined(W);
+    var Op := (W shr 12) and 15;
     var Count := 0;
     if Op = 7 then
       Count := 1
@@ -1111,28 +1174,48 @@ begin
       Count := 3
     else if Op = 2 then
       Count := 4;
-    var Size := 3 + Quad;
+    var RegisterSize := 3 + Quad;
     if Count > 0 then
       for var I := 0 to Count - 1 do
       begin
         var R := (Rt + I) and 31;
         if IsLoad then
-          LoadVector(R, Size, Address + (Int64(I) shl Size))
+          LoadVector(R, RegisterSize, Address + (Int64(I) shl RegisterSize))
         else
-          StoreVector(R, Size, Address + (Int64(I) shl Size));
+          StoreVector(R, RegisterSize, Address + (Int64(I) shl RegisterSize));
       end
-    else if (Op = 8) and not IsLoad and ((W and $C00) = 0) then
-    begin
-      Count := 2;
-      for var I := 0 to 8 * (Quad + 1) - 1 do
-      begin
-        FMemory.Store8(Address + I * 2, Lane(Rt, 0, I));
-        FMemory.Store8(Address + I * 2 + 1, Lane((Rt + 1) and 31, 0, I));
-      end;
-    end
     else
-      Undefined(W);
-    Bytes := Count shl Size;
+    begin
+      // The lanes of 2, 3 or 4 registers by turns
+      if Op = 8 then
+        Count := 2
+      else if Op = 4 then
+        Count := 3
+      else if Op = 0 then
+        Count := 4
+      else
+        Undefined(W);
+      var Size := Integer((W shr 10) and 3);
+      if (Size = 3) and (Quad = 0) then
+        Undefined(W);
+      for var I := 0 to Count - 1 do
+      begin
+        var R := (Rt + I) and 31;
+        FLow := 0;
+        FHigh := 0;
+        for var N := 0 to ((8 shl Quad) shr Size) - 1 do
+        begin
+          var At := Address + ((N * Count + I) shl Size);
+          if IsLoad then
+            SetLane(Size, N, LoadSized(At, Size))
+          else
+            StoreSized(At, Size, Lane(R, Size, N));
+        end;
+        if IsLoad then
+          Finish(R, Quad);
+      end;
+    end;
+    Bytes := Count shl RegisterSize;
   end;
   var Rm := Integer((W shr 16) and 31);
   if (W and $800000) = 0 then
@@ -1307,8 +1390,29 @@ begin
     Finish(Rd, Quad);
     Exit;
   end;
+  if (Op = 8) and U then
+  begin
+    // USHL: the low byte of each lane of Vm is a signed shift
+    FLow := 0;
+    FHigh := 0;
+    for var I := 0 to ((8 shl Quad) shr Size) - 1 do
+    begin
+      var Shift := Integer(SignExtend(Lane(Rm, Size, I), 8));
+      var A := Lane(Rn, Size, I);
+      if (Shift >= 8 shl Size) or (Shift <= -(8 shl Size)) then
+        A := 0
+      else if Shift >= 0 then
+        A := A shl Shift
+      else
+        A := A shr -Shift;
+      SetLane(Size, I, A);
+    end;
+    Finish(Rd, Quad);
+    Exit;
+  end;
   // CMGT, CMHI, CMHS, UMAX, ADD, SUB, CMTST, CMEQ
-  if not ((Op = 6) or ((Op = 7) and U) or (Op = 16) or (Op = 17) or ((Op = 12) and U and (Size < 3))) then
+  if not ((Op = 6) or ((Op = 7) and U) or (Op = 16) or (Op = 17) or
+      ((Op = 12) and U and (Size < 3))) then
     Undefined(W);
   FLow := 0;
   FHigh := 0;
@@ -1439,15 +1543,17 @@ begin
       SetLane(0, I, Count);
     end;
   end
-  else if ((Op = 9) or (Op = 10)) and ((Size < 3) or (Quad = 1)) then
+  else if ((Op = 9) or (Op = 10) or (Op = $28)) and ((Size < 3) or (Quad = 1)) then
   begin
-    // CMEQ, CMLT with zero
+    // CMEQ, CMLT, CMGE with zero
     for var I := 0 to Lanes - 1 do
     begin
       var V := Lane(Rn, Size, I);
       var Holds: Boolean;
       if Op = 9 then
         Holds := V = 0
+      else if Op = $28 then
+        Holds := SignExtend(V, 8 shl Size) >= 0
       else
         Holds := SignExtend(V, 8 shl Size) < 0;
       SetLane(Size, I, -Ord(Holds));
@@ -1735,13 +1841,203 @@ const
   QuietBit = $8000000000000;
   Infinity_ = $7FF0000000000000;
   DefaultNan = $7FF8000000000000;
+  Magnitude = $7FFFFFFFFFFFFFFF;
 
 function IsNanBits(Bits: Int64): Boolean;
 begin
-  Result := (Bits and $7FFFFFFFFFFFFFFF) > Infinity_;
+  Result := (Bits and Magnitude) > Infinity_;
 end;
 
-// Scalars: only the doubles and the operations that Puy uses
+// A register as the bits of a double (exact; a NaN keeps its payload and does not get quiet)
+function TCpu.Widen(R: Integer; IsDouble: Boolean): Int64;
+begin
+  if IsDouble then
+    Exit(VLow[R]);
+  var Bits := VLow[R] and Low32;
+  var Sign := (Bits shr 31) shl 63;
+  var Exponent := (Bits shr 23) and 255;
+  var Fraction := Bits and $7FFFFF;
+  if Exponent = 255 then
+    Exit(Sign or Infinity_ or (Fraction shl 29));
+  if Exponent = 0 then
+  begin
+    if Fraction = 0 then
+      Exit(Sign);
+    // Subnormal: 2^-149 times the fraction
+    var Shift := CountLeadingZeros(Fraction, 24);
+    Exponent := 1 - Shift;
+    Fraction := (Fraction shl Shift) and $7FFFFF;
+  end;
+  Result := Sign or ((Exponent + 896) shl 52) or (Fraction shl 29);
+end;
+
+// Puts a double into a register, rounded to a single (to nearest, even) unless IsDouble
+procedure TCpu.PutFloat(R: Integer; Bits: Int64; IsDouble: Boolean);
+begin
+  VHigh[R] := 0;
+  if IsDouble then
+  begin
+    VLow[R] := Bits;
+    Exit;
+  end;
+  var Sign := (Bits shr 63) shl 31;
+  var Exponent := Integer((Bits shr 52) and 2047) - 896;
+  var Fraction := Bits and $FFFFFFFFFFFFF;
+  if Exponent = 1151 then
+  begin
+    // Infinity or NaN
+    VLow[R] := Sign or $7F800000 or (Fraction shr 29);
+    Exit;
+  end;
+  var Shift := 29;
+  if Exponent <= 0 then
+  begin
+    // The result is subnormal; the leading one counts as a part of the fraction
+    Shift := 30 - Exponent;
+    Fraction := Fraction or $10000000000000;
+    Exponent := 0;
+  end;
+  if Shift > 54 then
+  begin
+    VLow[R] := Sign;
+    Exit;
+  end;
+  var Value := (Int64(Exponent) shl 23) + (Fraction shr Shift);
+  var Rest := Fraction and Ones(Shift);
+  var Half := Int64(1) shl (Shift - 1);
+  if (Rest > Half) or ((Rest = Half) and ((Value and 1) <> 0)) then
+    Inc(Value); // it may carry into the exponent, up to infinity
+  if Value > $7F800000 then
+    Value := $7F800000;
+  VLow[R] := Sign or Value;
+end;
+
+// The NaN that an operation on A and B gives, if one of them is a NaN
+function PickNan(A, B: Int64; out Nan: Int64): Boolean;
+begin
+  Nan := 0;
+  if IsNanBits(A) and ((A and QuietBit) = 0) then
+    Nan := A or QuietBit
+  else if IsNanBits(B) and ((B and QuietBit) = 0) then
+    Nan := B or QuietBit
+  else if IsNanBits(A) then
+    Nan := A
+  else if IsNanBits(B) then
+    Nan := B
+  else
+    Exit(False);
+  Result := True;
+end;
+
+// FMUL, FDIV, FADD, FSUB
+function TCpu.Arithmetic(Op: Integer; A, B: Int64): Int64;
+begin
+  if PickNan(A, B, Result) then
+    Exit;
+  var A1 := A and Magnitude;
+  var B1 := B and Magnitude;
+  var Sign := (A xor B) and TopBit;
+  if Op = 1 then
+  begin
+    if ((A1 = 0) and (B1 = 0)) or ((A1 = Infinity_) and (B1 = Infinity_)) then
+      Exit(DefaultNan);
+    if (A1 = Infinity_) or (B1 = 0) then
+      Exit(Sign or Infinity_);
+    Exit(FromDouble(ToDouble(A) / ToDouble(B)));
+  end;
+  if Op = 0 then
+  begin
+    if ((A1 = 0) and (B1 = Infinity_)) or ((A1 = Infinity_) and (B1 = 0)) then
+      Exit(DefaultNan);
+    Exit(FromDouble(ToDouble(A) * ToDouble(B)));
+  end;
+  if Op = 3 then
+    B := B xor TopBit;
+  if (A1 = Infinity_) and (B1 = Infinity_) and (A <> B) then
+    Exit(DefaultNan);
+  Result := FromDouble(ToDouble(A) + ToDouble(B));
+end;
+
+// FCMP
+procedure TCpu.Compare(A, B: Int64);
+begin
+  if IsNanBits(A) or IsNanBits(B) then
+    Flags := 3
+  else if (A = B) or (((A or B) and Magnitude) = 0) then
+    Flags := 6
+  else if ToDouble(A) < ToDouble(B) then
+    Flags := 8
+  else
+    Flags := 2;
+end;
+
+// The FRINT instructions. Mode: 0 to nearest, even; 1 up; 2 down; 3 to zero; 4 to nearest, away
+function RoundBits(Bits: Int64; Mode: Integer): Int64;
+begin
+  if IsNanBits(Bits) then
+    Exit(Bits or QuietBit);
+  var Exponent := Integer((Bits shr 52) and 2047) - 1023;
+  if Exponent >= 52 then
+    Exit(Bits);
+  var Sign := Bits and TopBit;
+  var Value := Bits and Magnitude;
+  if Value = 0 then
+    Exit(Bits);
+  var Up := ((Mode = 1) and (Sign = 0)) or ((Mode = 2) and (Sign <> 0));
+  if Exponent < 0 then
+  begin
+    // Below 1: the result is 0 or 1
+    var Half := $3FE0000000000000;
+    if Up or ((Mode = 0) and (Value > Half)) or ((Mode = 4) and (Value >= Half)) then
+      Exit(Sign or $3FF0000000000000);
+    Exit(Sign);
+  end;
+  var Unit_ := Int64(1) shl (52 - Exponent);
+  var Rest := Value and (Unit_ - 1);
+  Value := Value - Rest;
+  if Rest <> 0 then
+  begin
+    var Double_ := Rest * 2;
+    var IsOdd := (Value and Unit_) <> 0;
+    if Exponent = 0 then
+      IsOdd := True; // the one is not in the fraction
+    if Up or ((Mode = 4) and (Double_ >= Unit_)) or
+        ((Mode = 0) and ((Double_ > Unit_) or ((Double_ = Unit_) and IsOdd))) then
+      Value := Value + Unit_;
+  end;
+  Result := Sign or Value;
+end;
+
+// FCVTZS, FCVTZU: to zero, and to the nearest number that there is
+function ToInteger(Bits: Int64; IsSigned: Boolean; Size: Integer): Int64;
+begin
+  if IsNanBits(Bits) then
+    Exit(0);
+  var Exponent := Integer((Bits shr 52) and 2047) - 1023;
+  if Exponent < 0 then
+    Exit(0);
+  var IsNegative := Bits < 0;
+  if IsNegative and not IsSigned then
+    Exit(0);
+  var Limit := Size;
+  if IsSigned then
+    Dec(Limit);
+  if Exponent >= Limit then
+  begin
+    if IsNegative then
+      Exit(Int64(-1) shl Limit);
+    Exit(Ones(Limit));
+  end;
+  Result := (Bits and $FFFFFFFFFFFFF) or $10000000000000;
+  if Exponent >= 52 then
+    Result := Result shl (Exponent - 52)
+  else
+    Result := Result shr (52 - Exponent);
+  if IsNegative then
+    Result := -Result;
+end;
+
+// Scalars
 procedure TCpu.FloatingPoint(W: Int64);
 begin
   var Rd := Integer(W and 31);
@@ -1757,82 +2053,134 @@ begin
   if (W and $FFFFFC00) = $5E61D800 then
   begin
     // SCVTF (scalar)
-    VLow[Rd] := FromDouble(VLow[Rn]);
-    VHigh[Rd] := 0;
+    PutFloat(Rd, FromDouble(VLow[Rn]), True);
     Exit;
   end;
-  if (W and $FFFFFC00) = $9E660000 then
+  if ((W and $7F000000) <> $1E000000) or ((W and $A00000) <> $200000) then
+    Undefined(W);
+  var IsDouble := (W and $400000) <> 0;
+  var Wide := (W and $80000000) <> 0;
+  if (W and $FC00) = 0 then
   begin
-    // FMOV Xd, Dn
-    if Rd <> 31 then
-      X[Rd] := VLow[Rn];
-    Exit;
-  end;
-  if (W and $FFFFFC00) = $1E260000 then
-  begin
-    // FMOV Wd, Sn
-    if Rd <> 31 then
-      X[Rd] := VLow[Rn] and Low32;
-    Exit;
-  end;
-  var R: Int64 := 0;
-  var A := VLow[Rn];
-  if (W and $FFFFFC00) = $9E670000 then
-    R := X[Rn] // FMOV Dd, Xn
-  else if (W and $FFFFFC00) = $9E630000 then
-    R := FromDouble(UInt64(X[Rn])) // UCVTF
-  else if (W and $FFFFFC00) = $1E604000 then
-    R := A // FMOV Dd, Dn
-  else if (W and $FFFFFC00) = $1E614000 then
-    R := A xor TopBit // FNEG
-  else if (W and $FFFFFC00) = $1E61C000 then
-  begin
-    // FSQRT
-    if IsNanBits(A) then
-      R := A or QuietBit
-    else if (A < 0) and (A <> TopBit) then
-      R := DefaultNan
-    else if (A = TopBit) or (A = Infinity_) then
-      R := A
+    // To and from the general registers
+    var Bits := 32;
+    if Wide then
+      Bits := 64;
+    var Op := Rm;
+    if (Op = 6) and (IsDouble = Wide) then
+    begin
+      // FMOV to a general register
+      if Rd <> 31 then
+        X[Rd] := VLow[Rn] and Ones(Bits);
+    end
+    else if (Op = 7) and (IsDouble = Wide) then
+    begin
+      VLow[Rd] := X[Rn] and Ones(Bits);
+      VHigh[Rd] := 0;
+    end
+    else if (Op = 24) or (Op = 25) then
+    begin
+      var R := ToInteger(Widen(Rn, IsDouble), Op = 24, Bits) and Ones(Bits);
+      if Rd <> 31 then
+        X[Rd] := R;
+    end
+    else if ((Op = 2) or (Op = 3)) and IsDouble then
+    begin
+      // SCVTF, UCVTF
+      if Op = 2 then
+        PutFloat(Rd, FromDouble(SignExtend(X[Rn], Bits)), True)
+      else
+        PutFloat(Rd, FromDouble(UInt64(X[Rn] and Ones(Bits))), True);
+    end
     else
-      R := FromDouble(Sqrt(ToDouble(A)));
-  end
-  else if (W and $FFE0FC00) = $1E601800 then
+      Undefined(W);
+    Exit;
+  end;
+  if Wide then
+    Undefined(W);
+  if (W and $1FE0) = $1000 then
   begin
-    // FDIV
-    var B := VLow[Rm];
-    var Sign := (A xor B) and TopBit;
-    var A1 := A and $7FFFFFFFFFFFFFFF;
-    var B1 := B and $7FFFFFFFFFFFFFFF;
-    if IsNanBits(A) and ((A and QuietBit) = 0) then
-      R := A or QuietBit
-    else if IsNanBits(B) and ((B and QuietBit) = 0) then
-      R := B or QuietBit
-    else if IsNanBits(A) then
-      R := A
-    else if IsNanBits(B) then
-      R := B
-    else if ((A1 = 0) and (B1 = 0)) or ((A1 = Infinity_) and (B1 = Infinity_)) then
-      R := DefaultNan
-    else if (A1 = Infinity_) or (B1 = 0) then
-      R := Sign or Infinity_
-    else if (A1 = 0) or (B1 = Infinity_) then
-      R := Sign
+    // FMOV (immediate): a sign, 3 bits of exponent and 4 of fraction
+    var Imm := (W shr 13) and 255;
+    var Bits := ((Imm shr 7) shl 63) or ((Imm and $3F) shl 48);
+    if (Imm and $40) <> 0 then
+      Bits := Bits or $3FC0000000000000
     else
-      R := FromDouble(ToDouble(A) / ToDouble(B));
+      Bits := Bits or $4000000000000000;
+    PutFloat(Rd, Bits, IsDouble);
+    Exit;
+  end;
+  var A := Widen(Rn, IsDouble);
+  if (W and $7C00) = $4000 then
+  begin
+    // One source
+    var Op := Integer((W shr 15) and 63);
+    if Op <= 2 then
+    begin
+      // FMOV, FABS, FNEG: not arithmetic, a NaN stays as it is
+      var Top := TopBit;
+      var Bits := VLow[Rn];
+      if not IsDouble then
+      begin
+        Top := $80000000;
+        Bits := Bits and Low32;
+      end;
+      if Op = 1 then
+        Bits := Bits and not Top
+      else if Op = 2 then
+        Bits := Bits xor Top;
+      VLow[Rd] := Bits;
+      VHigh[Rd] := 0;
+    end
+    else if Op = 3 then
+    begin
+      // FSQRT
+      if IsNanBits(A) then
+        A := A or QuietBit
+      else if (A < 0) and (A <> TopBit) then
+        A := DefaultNan
+      else if (A <> TopBit) and (A <> Infinity_) then
+        A := FromDouble(Sqrt(ToDouble(A)));
+      PutFloat(Rd, A, IsDouble);
+    end
+    else if ((Op = 4) and IsDouble) or ((Op = 5) and not IsDouble) then
+    begin
+      // FCVT between the two
+      if IsNanBits(A) then
+        A := A or QuietBit;
+      PutFloat(Rd, A, not IsDouble);
+    end
+    else if (Op >= 8) and (Op <= 12) then
+      PutFloat(Rd, RoundBits(A, Op - 8), IsDouble)
+    else if Op = 14 then
+      PutFloat(Rd, RoundBits(A, 0), IsDouble) // FRINTX
+    else
+      Undefined(W);
+    Exit;
+  end;
+  var B := Widen(Rm, IsDouble);
+  if (W and $FC07) = $2000 then
+  begin
+    // FCMP, FCMPE
+    if (W and $8) <> 0 then
+      B := 0;
+    Compare(A, B);
   end
-  else if (W and $FFE00C00) = $1E600C00 then
+  else if ((W and $C00) = $800) and ((W and $F000) <= $3000) then
+    PutFloat(Rd, Arithmetic(Integer((W shr 12) and 15), A, B), IsDouble)
+  else if (W and $C00) = $C00 then
   begin
     // FCSEL
+    var R := VLow[Rm];
     if Condition(Integer((W shr 12) and 15)) then
-      R := A
-    else
-      R := VLow[Rm];
+      R := VLow[Rn];
+    if not IsDouble then
+      R := R and Low32;
+    VLow[Rd] := R;
+    VHigh[Rd] := 0;
   end
   else
     Undefined(W);
-  VLow[Rd] := R;
-  VHigh[Rd] := 0;
 end;
 
 end.

@@ -1,0 +1,100 @@
+name: Release
+
+# Runs when a release is published: it tests, attaches the executables and the site to that
+# release, and deploys the site to GitHub Pages. No file has to be attached by hand: the arm64
+# `puy` that the site runs comes from the official release of Puy (scripts/fetch-puy.sh checks its
+# SHA-256).
+#
+# Big files go to the release, not to artifacts. Pages takes its files as an artifact, though: it
+# holds the site alone (about 10 MB) and is deleted as soon as the site is deployed.
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: pages
+
+jobs:
+  release:
+    name: Test, attach and prepare the site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Install Puy
+        shell: bash
+        env:
+          # Keep in step with `toolchain` in puy.toml
+          PUY_VERSION: 0.3.0
+        run: |
+          curl -fsSL "https://github.com/puy-lang/puy/releases/download/v${PUY_VERSION}/install.sh" | sh
+          echo "$HOME/.puy/bin" >> "$GITHUB_PATH"
+      - name: Test natively
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static gcc-aarch64-linux-gnu
+          puy build
+          scripts/build-tests.sh
+          puy test --timeout 300
+      - name: Build the site
+        run: scripts/build-site.sh
+      - name: Test in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/web" playwright
+          "$RUNNER_TEMP/web/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+          NODE_PATH="$RUNNER_TEMP/web/node_modules" node tests/web/run.mjs
+      - name: Attach to the release
+        run: |
+          mkdir -p dist/zip
+          for target in linux-x64 linux-arm64; do
+            puy build --target "$target"
+            scripts/fetch-notices.sh "$target"
+            folder="dist/zip/puy-arm-$TAG-$target"
+            mkdir -p "$folder/puy"
+            cp "dist/$target/puy-arm" README.md LICENSE "$folder/"
+            # The executable contains the runtime of Puy
+            cp build/notices/"$target"/* licenses/puy-libraries.txt "$folder/puy/"
+            (cd dist/zip && zip -qr "puy-arm-$TAG-$target.zip" "puy-arm-$TAG-$target")
+          done
+          (cd site && zip -qr "../dist/zip/puy-arm-$TAG-site.zip" .)
+          gh release upload "$TAG" dist/zip/*.zip --clobber
+      - name: Hand the site to Pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+          retention-days: 1
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+      actions: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5
+      - name: Delete the artifact
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].id' |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+            done

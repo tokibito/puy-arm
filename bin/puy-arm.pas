@@ -5,9 +5,13 @@ program PuyArm;
 uses
   Arm.Cpu,
   Arm.Elf,
+  Arm.Files,
   Arm.Memory,
   Arm.Process,
+  Puy.Net.HttpClient,
   Puy.OS,
+  Puy.Platform,
+  Puy.Zstd,
   System.Diagnostics,
   System.IOUtils,
   System.SysUtils;
@@ -44,9 +48,36 @@ begin
   Result := '';
 end;
 
+var
+  Files: TGuestFiles;
+  Path: string;
+  Args: TArray<string>;
+  Environment: TArray<string>;
+  Stats: Boolean;
+
+// In the browser there are no files and no environment. The arguments are the URL of the arm64
+// `puy`, compressed with Zstandard, and the source code to run.
+procedure PrepareBrowser;
+begin
+  var Response := THTTPClient.Create.Get(ParamStr(1));
+  if Response.StatusCode <> 200 then
+    raise Exception.Create(Format('%s: status %d', [ParamStr(1), Response.StatusCode]));
+  var Image: TBytes;
+  ZstdDecompress(Response.ContentAsBytes, Image);
+  var Memory := TMemoryFiles.Create('/work');
+  Path := '/bin/puy';
+  Memory.Add(Path, Image);
+  Memory.Add('/work/main.pas', TEncoding.UTF8.GetBytes(ParamStr(2)));
+  Memory.AddDirectory('/tmp');
+  Files := Memory;
+  Args := ['puy', 'run', 'main.pas'];
+  Environment := ['PATH=/bin', 'HOME=/tmp', 'PUY_HOME=/tmp/home'];
+  Stats := True;
+end;
+
+procedure PrepareNative;
 begin
   var First := 1;
-  var Stats := False;
   if (ParamCount >= 1) and (ParamStr(1) = '--stats') then
   begin
     Stats := True;
@@ -57,36 +88,35 @@ begin
     WriteLn(ErrOutput, Usage);
     Halt(2);
   end;
-  var Name := ParamStr(First);
-  var Path := FindProgram(Name);
+  Path := FindProgram(ParamStr(First));
   if Path = '' then
   begin
-    WriteLn(ErrOutput, 'puy-arm: no arm64 executable named ', Name, ' in PATH');
+    WriteLn(ErrOutput, 'puy-arm: no arm64 executable named ', ParamStr(First), ' in PATH');
     Halt(127);
   end;
-  var Args: TArray<string> := nil;
   for var I := First to ParamCount do
     Args := Args + [ParamStr(I)];
 
   // The guest writes only to the working directory and to this one (DECISIONS.md D-05)
   var Temporary := TPath.Combine(TPath.GetTempPath, 'puy-arm-' + IntToStr(GetCurrentUser.UserId));
-  var Environment: TArray<string> := nil;
+  TDirectory.CreateDirectory(Temporary);
+  Files := THostFiles.Create([TDirectory.GetCurrentDirectory, Temporary]);
   for var V in GetEnvironmentVariables do
     if (V.Name <> 'PUY_HOME') and (V.Name <> 'TMPDIR') then
       Environment := Environment + [V.Name + '=' + V.Value];
   Environment := Environment + ['PUY_HOME=' + Temporary + '/home', 'TMPDIR=' + Temporary];
+end;
 
+begin
   var Watch := TStopwatch.StartNew;
   var Code := 0;
   var Process: TGuestProcess := nil;
   try
-    TDirectory.CreateDirectory(Temporary);
-    Process := TGuestProcess.Create(
-      Path,
-      Args,
-      Environment,
-      [TDirectory.GetCurrentDirectory, Temporary]
-    );
+    if TCapabilities.Has(TCapability.FileSystem) then
+      PrepareNative
+    else
+      PrepareBrowser;
+    Process := TGuestProcess.Create(Files, Path, Args, Environment);
     Code := Process.Run;
   except
     on E: Exception do
