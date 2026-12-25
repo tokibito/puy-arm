@@ -1,0 +1,253 @@
+add v.8h, v.8h, v.8h | 4e638441
+cmeq v.2d, v.2d, # | 4ee09841
+cmeq v.2s, v.2s, # | 0ea09841
+cmeq v.2s, v.2s, v.2s | 2ea38c41
+cmeq v.4s, v.4s, # | 4ea09841
+cmeq v.8h, v.8h, # | 4e609841
+cmge v.16b, v.16b, # | 6e208841
+cmge v.2d, v.2d, # | 6ee08841
+cmge v.4h, v.4h, # | 2e608841
+cmge v.4s, v.4s, # | 6ea08841
+cmge v.8b, v.8b, # | 2e208841
+cmge v.8h, v.8h, # | 6e608841
+cmgt v.16b, v.16b, v.16b | 4e233441
+cmgt v.2d, v.2d, v.2d | 4ee33441
+cmgt v.2s, v.2s, v.2s | 0ea33441
+cmgt v.4h, v.4h, v.4h | 0e633441
+cmgt v.4s, v.4s, v.4s | 4ea33441
+cmgt v.8h, v.8h, v.8h | 4e633441
+cmhi v.2d, v.2d, v.2d | 6ee33441
+cmhi v.2s, v.2s, v.2s | 2ea33441
+cmhi v.4s, v.4s, v.4s | 6ea33441
+cmhi v.8h, v.8h, v.8h | 6e633441
+cmhs v.2s, v.2s, v.2s | 2ea33c41
+cmhs v.4h, v.4h, v.4h | 2e633c41
+cmhs v.4s, v.4s, v.4s | 6ea33c41
+cmhs v.8b, v.8b, v.8b | 2e233c41
+cmhs v.8h, v.8h, v.8h | 6e633c41
+cmlt v.16b, v.16b, # | 4e20a841
+cmlt v.2d, v.2d, # | 4ee0a841
+cmlt v.4h, v.4h, # | 0e60a841
+cmlt v.4s, v.4s, # | 4ea0a841
+cmlt v.8h, v.8h, # | 4e60a841
+cmtst v.16b, v.16b, v.16b | 4e238c41
+cmtst v.2s, v.2s, v.2s | 0ea38c41
+cmtst v.4s, v.4s, v.4s | 4ea38c41
+cmtst v.8h, v.8h, v.8h | 4e638c41
+fadd s, s, s | 1e232841
+fcmp s, # | 1e202028
+fcmpe d, # | 1e602038
+fcmpe d, d | 1e622030
+fcmpe s, # | 1e202038
+fcmpe s, s | 1e222030
+fcsel d, d, d, lt | 1e63bc41
+fcsel s, s, s, lt | 1e23bc41
+fcvtzs w, d | 1e780041
+fcvtzs w, s | 1e380041
+fcvtzs x, s | 9e380041
+fcvtzu w, d | 1e790041
+fcvtzu w, s | 1e390041
+fcvtzu x, d | 9e790041
+fcvtzu x, s | 9e390041
+fdiv s, s, s | 1e231841
+fmov s, # | 1e2f1001
+fmov s, s | 1e204041
+fneg s, s | 1e214041
+frinta d, d | 1e664041
+frinta s, s | 1e264041
+frintm d, d | 1e654041
+frintm s, s | 1e254041
+frintn d, d | 1e644041
+frintn s, s | 1e244041
+frintp d, d | 1e64c041
+frintp s, s | 1e24c041
+frintx s, s | 1e274041
+frintz s, s | 1e25c041
+fsqrt s, s | 1e21c041
+fsub s, s, s | 1e233841
+ld1 {v.16b-v.16b}, [x] | 4c40a361 4c406361 4c402361
+ld1 {v.16b-v.16b}, [x], x | 4cdaa361 4cda6361 4cda2361
+ld1 {v.16b}, [x], x | 4cda7361
+ld1 {v.2d-v.2d}, [x], x | 4cdaaf61 4cda6f61 4cda2f61
+ld1 {v.2d}, [x] | 4c407f61
+ld1 {v.2d}, [x], x | 4cda7f61
+ld1 {v.2s-v.2s}, [x] | 0c40ab61 0c406b61 0c402b61
+ld1 {v.2s-v.2s}, [x], x | 0cdaab61 0cda6b61 0cda2b61
+ld1 {v.2s}, [x] | 0c407b61
+ld1 {v.2s}, [x], x | 0cda7b61
+ld1 {v.4h-v.4h}, [x] | 0c40a761 0c406761 0c402761
+ld1 {v.4h-v.4h}, [x], x | 0cdaa761 0cda6761 0cda2761
+ld1 {v.4h}, [x] | 0c407761
+ld1 {v.4h}, [x], x | 0cda7761
+ld1 {v.4s-v.4s}, [x], x | 4cdaab61 4cda6b61 4cda2b61
+ld1 {v.4s}, [x], x | 4cda7b61
+ld1 {v.8b-v.8b}, [x] | 0c40a361 0c406361 0c402361
+ld1 {v.8b-v.8b}, [x], x | 0cdaa361 0cda6361 0cda2361
+ld1 {v.8b}, [x] | 0c407361
+ld1 {v.8b}, [x], x | 0cda7361
+ld1 {v.8h-v.8h}, [x] | 4c40a761 4c406761 4c402761
+ld1 {v.8h-v.8h}, [x], x | 4cdaa761 4cda6761 4cda2761
+ld1 {v.8h}, [x] | 4c407761
+ld1 {v.8h}, [x], x | 4cda7761
+ld1 {v.b}[i], [x] | 0d400761
+ld1 {v.b}[i], [x], x | 0dda0361
+ld1 {v.d}[i], [x], x | 0dda8761
+ld1 {v.h}[i], [x], x | 0dda4361
+ld1 {v.s}[i], [x], x | 0dda8361
+ld2 {v.16b-v.16b}, [x] | 4c408361
+ld2 {v.16b-v.16b}, [x], x | 4cda8361
+ld2 {v.2d-v.2d}, [x] | 4c408f61
+ld2 {v.2d-v.2d}, [x], x | 4cda8f61
+ld2 {v.2s-v.2s}, [x] | 0c408b61
+ld2 {v.2s-v.2s}, [x], x | 0cda8b61
+ld2 {v.4h-v.4h}, [x] | 0c408761
+ld2 {v.4h-v.4h}, [x], x | 0cda8761
+ld2 {v.4s-v.4s}, [x] | 4c408b61
+ld2 {v.4s-v.4s}, [x], x | 4cda8b61
+ld2 {v.8b-v.8b}, [x] | 0c408361
+ld2 {v.8b-v.8b}, [x], x | 0cda8361
+ld2 {v.8h-v.8h}, [x] | 4c408761
+ld2 {v.8h-v.8h}, [x], x | 4cda8761
+ld3 {v.16b-v.16b}, [x] | 4c404361
+ld3 {v.16b-v.16b}, [x], x | 4cda4361
+ld3 {v.2d-v.2d}, [x] | 4c404f61
+ld3 {v.2d-v.2d}, [x], x | 4cda4f61
+ld3 {v.2s-v.2s}, [x] | 0c404b61
+ld3 {v.2s-v.2s}, [x], x | 0cda4b61
+ld3 {v.4h-v.4h}, [x] | 0c404761
+ld3 {v.4h-v.4h}, [x], x | 0cda4761
+ld3 {v.4s-v.4s}, [x] | 4c404b61
+ld3 {v.4s-v.4s}, [x], x | 4cda4b61
+ld3 {v.8b-v.8b}, [x] | 0c404361
+ld3 {v.8b-v.8b}, [x], x | 0cda4361
+ld3 {v.8h-v.8h}, [x] | 4c404761
+ld3 {v.8h-v.8h}, [x], x | 4cda4761
+ld4 {v.16b-v.16b}, [x] | 4c400361
+ld4 {v.16b-v.16b}, [x], x | 4cda0361
+ld4 {v.2d-v.2d}, [x] | 4c400f61
+ld4 {v.2d-v.2d}, [x], x | 4cda0f61
+ld4 {v.2s-v.2s}, [x] | 0c400b61
+ld4 {v.2s-v.2s}, [x], x | 0cda0b61
+ld4 {v.4h-v.4h}, [x] | 0c400761
+ld4 {v.4h-v.4h}, [x], x | 0cda0761
+ld4 {v.4s-v.4s}, [x] | 4c400b61
+ld4 {v.4s-v.4s}, [x], x | 4cda0b61
+ld4 {v.8b-v.8b}, [x] | 0c400361
+ld4 {v.8b-v.8b}, [x], x | 0cda0361
+ld4 {v.8h-v.8h}, [x] | 4c400761
+ld4 {v.8h-v.8h}, [x], x | 4cda0761
+rorv w, w, w | 1ac32c41
+rorv x, x, x | 9ac32c41
+scvtf d, x | 9e620041
+sdiv w, w, w | 1ac30c41
+st1 {v.16b-v.16b}, [x] | 4c00a361 4c006361 4c002361
+st1 {v.16b-v.16b}, [x], x | 4c9aa361 4c9a6361 4c9a2361
+st1 {v.16b}, [x] | 4c007361
+st1 {v.16b}, [x], x | 4c9a7361
+st1 {v.2d-v.2d}, [x], x | 4c9aaf61 4c9a6f61 4c9a2f61
+st1 {v.2d}, [x] | 4c007f61
+st1 {v.2d}, [x], x | 4c9a7f61
+st1 {v.2s-v.2s}, [x] | 0c00ab61 0c006b61 0c002b61
+st1 {v.2s-v.2s}, [x], x | 0c9aab61 0c9a6b61 0c9a2b61
+st1 {v.2s}, [x] | 0c007b61
+st1 {v.2s}, [x], x | 0c9a7b61
+st1 {v.4h-v.4h}, [x] | 0c00a761 0c006761 0c002761
+st1 {v.4h-v.4h}, [x], x | 0c9aa761 0c9a6761 0c9a2761
+st1 {v.4h}, [x] | 0c007761
+st1 {v.4h}, [x], x | 0c9a7761
+st1 {v.4s-v.4s}, [x], x | 4c9aab61 4c9a6b61 4c9a2b61
+st1 {v.4s}, [x] | 4c007b61
+st1 {v.4s}, [x], x | 4c9a7b61
+st1 {v.8b-v.8b}, [x] | 0c00a361 0c006361 0c002361
+st1 {v.8b-v.8b}, [x], x | 0c9aa361 0c9a6361 0c9a2361
+st1 {v.8b}, [x] | 0c007361
+st1 {v.8b}, [x], x | 0c9a7361
+st1 {v.8h-v.8h}, [x] | 4c00a761 4c006761 4c002761
+st1 {v.8h-v.8h}, [x], x | 4c9aa761 4c9a6761 4c9a2761
+st1 {v.8h}, [x] | 4c007761
+st1 {v.8h}, [x], x | 4c9a7761
+st1 {v.b}[i], [x] | 0d000761
+st1 {v.b}[i], [x], x | 0d9a0361
+st1 {v.d}[i], [x] | 4d008761
+st1 {v.d}[i], [x], x | 0d9a8761
+st1 {v.h}[i], [x] | 0d004b61
+st1 {v.h}[i], [x], x | 0d9a4361
+st1 {v.s}[i], [x] | 0d009361
+st1 {v.s}[i], [x], x | 0d9a8361
+st2 {v.16b-v.16b}, [x] | 4c008361
+st2 {v.16b-v.16b}, [x], x | 4c9a8361
+st2 {v.2d-v.2d}, [x] | 4c008f61
+st2 {v.2d-v.2d}, [x], x | 4c9a8f61
+st2 {v.2s-v.2s}, [x] | 0c008b61
+st2 {v.2s-v.2s}, [x], x | 0c9a8b61
+st2 {v.4h-v.4h}, [x] | 0c008761
+st2 {v.4h-v.4h}, [x], x | 0c9a8761
+st2 {v.4s-v.4s}, [x] | 4c008b61
+st2 {v.4s-v.4s}, [x], x | 4c9a8b61
+st2 {v.8b-v.8b}, [x] | 0c008361
+st2 {v.8b-v.8b}, [x], x | 0c9a8361
+st2 {v.8h-v.8h}, [x] | 4c008761
+st2 {v.8h-v.8h}, [x], x | 4c9a8761
+st3 {v.16b-v.16b}, [x] | 4c004361
+st3 {v.16b-v.16b}, [x], x | 4c9a4361
+st3 {v.2d-v.2d}, [x] | 4c004f61
+st3 {v.2d-v.2d}, [x], x | 4c9a4f61
+st3 {v.2s-v.2s}, [x] | 0c004b61
+st3 {v.2s-v.2s}, [x], x | 0c9a4b61
+st3 {v.4h-v.4h}, [x] | 0c004761
+st3 {v.4h-v.4h}, [x], x | 0c9a4761
+st3 {v.4s-v.4s}, [x], x | 4c9a4b61
+st3 {v.8b-v.8b}, [x] | 0c004361
+st3 {v.8b-v.8b}, [x], x | 0c9a4361
+st3 {v.8h-v.8h}, [x] | 4c004761
+st3 {v.8h-v.8h}, [x], x | 4c9a4761
+st4 {v.16b-v.16b}, [x] | 4c000361
+st4 {v.16b-v.16b}, [x], x | 4c9a0361
+st4 {v.2d-v.2d}, [x] | 4c000f61
+st4 {v.2d-v.2d}, [x], x | 4c9a0f61
+st4 {v.2s-v.2s}, [x] | 0c000b61
+st4 {v.2s-v.2s}, [x], x | 0c9a0b61
+st4 {v.4h-v.4h}, [x] | 0c000761
+st4 {v.4h-v.4h}, [x], x | 0c9a0761
+st4 {v.4s-v.4s}, [x] | 4c000b61
+st4 {v.4s-v.4s}, [x], x | 4c9a0b61
+st4 {v.8b-v.8b}, [x] | 0c000361
+st4 {v.8b-v.8b}, [x], x | 0c9a0361
+st4 {v.8h-v.8h}, [x] | 4c000761
+st4 {v.8h-v.8h}, [x], x | 4c9a0761
+sub v.16b, v.16b, v.16b | 6e238441
+sub v.2s, v.2s, v.2s | 2ea38441
+sub v.4h, v.4h, v.4h | 2e638441
+sub v.4s, v.4s, v.4s | 6ea38441
+sub v.8b, v.8b, v.8b | 2e238441
+sub v.8h, v.8h, v.8h | 6e638441
+ucvtf d, w | 1e630041
+umax v.16b, v.16b, v.16b | 6e236441
+umax v.2s, v.2s, v.2s | 2ea36441
+umax v.4h, v.4h, v.4h | 2e636441
+umax v.8b, v.8b, v.8b | 2e236441
+umax v.8h, v.8h, v.8h | 6e636441
+umaxp v.2s, v.2s, v.2s | 2ea3a441
+umaxp v.4h, v.4h, v.4h | 2e63a441
+umaxp v.4s, v.4s, v.4s | 6ea3a441
+umaxp v.8b, v.8b, v.8b | 2e23a441
+umaxp v.8h, v.8h, v.8h | 6e63a441
+ushl v.16b, v.16b, v.16b | 6e234441
+ushl v.2s, v.2s, v.2s | 2ea34441
+ushl v.4h, v.4h, v.4h | 2e634441
+ushl v.4s, v.4s, v.4s | 6ea34441
+ushl v.8b, v.8b, v.8b | 2e234441
+ushl v.8h, v.8h, v.8h | 6e634441
+uzp1 v.2d, v.2d, v.2d | 4ec31841
+uzp1 v.2s, v.2s, v.2s | 0e831841
+uzp1 v.4h, v.4h, v.4h | 0e431841
+zip1 v.2s, v.2s, v.2s | 0e833841
+zip1 v.4h, v.4h, v.4h | 0e433841
+zip1 v.4s, v.4s, v.4s | 4e833841
+zip1 v.8h, v.8h, v.8h | 4e433841
+zip2 v.2d, v.2d, v.2d | 4ec37841
+zip2 v.2s, v.2s, v.2s | 0e837841
+zip2 v.4h, v.4h, v.4h | 0e437841
+zip2 v.4s, v.4s, v.4s | 4e837841
+zip2 v.8b, v.8b, v.8b | 0e037841
+zip2 v.8h, v.8h, v.8h | 4e437841

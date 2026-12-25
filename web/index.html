@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>puy-arm: ブラウザーで動く arm64 版 Puy</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" type="module"></script>
+</head>
+<body>
+<main>
+  <h1>puy-arm</h1>
+  <p>Object Pascal(<a href="https://github.com/puy-lang/puy">Puy</a>)だけで書いた arm64 Linux のユーザーモードエミュレーターです。公式リリースの arm64 Linux 版 <code>puy</code> を無改造で動かし、下のプログラムをコンパイルして実行します。すべてブラウザーの中で動きます。</p>
+  <div class="bar">
+    <label for="sample">例</label>
+    <select id="sample"></select>
+    <button id="run" type="button">実行</button>
+    <button id="stop" type="button" disabled>止める</button>
+  </div>
+  <label for="source" class="caption">main.pas</label>
+  <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" rows="16"></textarea>
+  <p id="status" role="status">「実行」を押すと、約 10 MB を読み込んで始めます。</p>
+  <pre id="output" tabindex="0" aria-label="出力"></pre>
+  <p class="note">エミュレーターなので、標準ライブラリを多く使うプログラムはコンパイルに 10 秒から 1 分ほどかかります。実装しているのは、試したプログラムが使った命令とシステムコールだけです。足りないもの(<code>Sleep</code> や通信など)に当たると、それを表示して止まります。標準入力は空です。</p>
+</main>
+<footer>
+  <h2>バージョンとライセンス</h2>
+  <ul id="versions"></ul>
+</footer>
+</body>
+</html>

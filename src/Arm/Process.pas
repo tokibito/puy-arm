@@ -52,7 +52,7 @@ type
     FId: Integer;
     FPath: string;
     FFiles: TArray<TOpenFile>;
-    FRoots: TWritableRoots;
+    FHost: TGuestFiles;
     FHeapStart: Int64;
     FHeapEnd: Int64;
     FNextMapping: Int64;
@@ -93,6 +93,7 @@ type
 
     function Break_(Address: Int64): Int64;
     function MapMemory(Address, Size, Prot, Flags, Descriptor: Int64): Int64;
+    function RemapMemory(Address, OldSize, NewSize, Flags: Int64): Int64;
     function UnmapMemory(Address, Size: Int64): Int64;
     function ProtectMemory(Address, Size, Prot: Int64): Int64;
 
@@ -107,9 +108,9 @@ type
   public
     // Path: the executable; Args begins with the name it was called by
     constructor Create(
+      Files: TGuestFiles;
       const Path: string;
-      const Args, Environment: TArray<string>;
-      const WritableRoots: TArray<string>
+      const Args, Environment: TArray<string>
     );
     // Runs to the end and gives the exit code
     function Run: Integer;
@@ -137,6 +138,7 @@ const
   EAGAIN = 11;
   ENOMEM = 12;
   EACCES = 13;
+  EFAULT = 14;
   EEXIST = 17;
   ENOTDIR = 20;
   EISDIR = 21;
@@ -149,16 +151,16 @@ const
   ETIMEDOUT = 110;
 
 constructor TGuestProcess.Create(
+  Files: TGuestFiles;
   const Path: string;
-  const Args, Environment: TArray<string>;
-  const WritableRoots: TArray<string>
+  const Args, Environment: TArray<string>
 );
 begin
   inherited Create;
-  FPath := TPath.GetFullPath(Path);
+  FHost := Files;
+  FPath := FHost.Resolve(Path);
   FMemory := TGuestMemory.Create;
   FClock := TStopwatch.StartNew;
-  FRoots := TWritableRoots.Create(WritableRoots);
   SetLength(FActions, 65 * 4);
   FFiles := [
     TOpenFile.Create(TGuestFileKind.Input),
@@ -167,9 +169,11 @@ begin
   ];
   FNextMapping := MappingStart;
   FId := Integer(GetProcessId);
+  if FId <= 0 then
+    FId := 1000; // the browser has none
   FNextId := FId + 1;
 
-  var Loaded := LoadElf(FMemory, TFile.ReadAllBytes(FPath));
+  var Loaded := LoadElf(FMemory, FHost.ReadAll(FPath));
   FHeapStart := Loaded.HeapStart;
   FHeapEnd := FHeapStart;
   var User := GetCurrentUser;
@@ -486,6 +490,32 @@ begin
   Result := -ENOMEM;
 end;
 
+function TGuestProcess.RemapMemory(Address, OldSize, NewSize, Flags: Int64): Int64;
+begin
+  // MREMAP_MAYMOVE
+  if (Flags <> 1) or (OldSize = 0) then
+    Unsupported(Format('mremap with the flags 0x%x', [Flags]));
+  if ((Address and (PageSize - 1)) <> 0) or (OldSize < 0) or (NewSize <= 0) then
+    Exit(-EINVAL);
+  if NewSize > MappingEnd - MappingStart then
+    Exit(-ENOMEM);
+  OldSize := RoundUp(OldSize);
+  NewSize := RoundUp(NewSize);
+  if (Address < 0) or (Address + OldSize > StackTop) or not FMemory.IsMapped(Address, OldSize) then
+    Exit(-EFAULT);
+  if NewSize <= OldSize then
+  begin
+    if NewSize < OldSize then
+      FMemory.Unmap(Address + NewSize, OldSize - NewSize);
+    Exit(Address);
+  end;
+  // Only a mapping that can be read and written grows here, so the new pages are that too
+  Result := MapMemory(0, NewSize, ProtRead or ProtWrite, $22, -1);
+  if Result < 0 then
+    Exit;
+  FMemory.Move(Address, Result, OldSize);
+end;
+
 function TGuestProcess.UnmapMemory(Address, Size: Int64): Int64;
 begin
   if (Size <= 0) or ((Address and (PageSize - 1)) <> 0) or (Address < 0) or
@@ -546,7 +576,9 @@ begin
     Path := TPath.Combine(F.Path, Path);
   end;
   if Path = '/proc/self/exe' then
-    Path := FPath;
+    Path := FPath
+  else
+    Path := FHost.Resolve(Path);
   Result := 0;
 end;
 
@@ -556,24 +588,23 @@ begin
   // CREAT, EXCL, TRUNC, APPEND, DIRECTORY, LARGEFILE, CLOEXEC
   if ((Flags and not Int64($A46C3)) <> 0) or (Access = 3) then
     Unsupported(Format('open with the flags 0x%x', [Flags]));
-  var Exists := PathExists(Path);
+  var Exists := FHost.Exists(Path);
   if not Exists and ((Flags and $40) = 0) then
     Exit(-ENOENT);
   if Exists and ((Flags and $C0) = $C0) then
     Exit(-EEXIST);
   if (Access <> 0) or ((Flags and $240) <> 0) then
-    if not FRoots.Allows(Path) then
+    if not FHost.Allows(Path) then
       Exit(-EACCES);
-  if IsDirectory(Path) then
+  if FHost.IsDirectory(Path) then
   begin
     if Access <> 0 then
       Exit(-EISDIR);
     var D := TOpenFile.Create(TGuestFileKind.Directory);
-    D.Path := TPath.GetFullPath(Path);
+    D.Path := Path;
     D.Entries := ['.', '..'];
     try
-      for var Name in TDirectory.GetFileSystemEntries(D.Path) do
-        D.Entries := D.Entries + [TPath.GetFileName(Name)];
+      D.Entries := D.Entries + FHost.List(D.Path);
     except
       on Exception do
         Exit(-EACCES);
@@ -582,7 +613,7 @@ begin
   end;
   if (Flags and $4000) <> 0 then
     Exit(-ENOTDIR);
-  if not Exists and not IsDirectory(TPath.GetDirectoryName(TPath.GetFullPath(Path))) then
+  if not Exists and not FHost.IsDirectory(TPath.GetDirectoryName(Path)) then
     Exit(-ENOENT);
   var Mode := TFileMode.fmOpen;
   if (Flags and $400) <> 0 then
@@ -597,9 +628,9 @@ begin
   else if Access = 2 then
     Rights := TFileAccess.faReadWrite;
   var F := TOpenFile.Create(TGuestFileKind.Host);
-  F.Path := TPath.GetFullPath(Path);
+  F.Path := Path;
   try
-    F.Stream := TFile.Open(Path, Mode, Rights);
+    F.Stream := FHost.Open(Path, Mode, Rights);
   except
     on Exception do
       Exit(-EACCES);
@@ -770,7 +801,7 @@ begin
     end;
     var Path := TPath.Combine(F.Path, Name);
     var Kind := 8; // DT_REG
-    if IsDirectory(Path) then
+    if FHost.IsDirectory(Path) then
       Kind := 4; // DT_DIR
     Inc(F.Position);
     var At := Address + Result;
@@ -808,14 +839,14 @@ end;
 
 function TGuestProcess.StatPath(const Path: string; Address: Int64): Int64;
 begin
-  if not PathExists(Path) then
+  if not FHost.Exists(Path) then
     Exit(-ENOENT);
   try
-    var Nanos := TFile.GetLastWriteInstant(Path).ToUnixNanos;
-    if IsDirectory(Path) then
+    var Nanos := FHost.GetTime(Path);
+    if FHost.IsDirectory(Path) then
       StoreStat(Address, $41ED, PageSize, Nanos, PathNumber(Path)) // S_IFDIR, 0755
     else
-      StoreStat(Address, $81A4, TFile.GetSize(Path), Nanos, PathNumber(Path)); // S_IFREG, 0644
+      StoreStat(Address, $81A4, FHost.GetSize(Path), Nanos, PathNumber(Path)); // S_IFREG, 0644
   except
     on E: EGuestFault do
       raise;
@@ -838,15 +869,15 @@ end;
 
 function TGuestProcess.MakeDirectory(const Path: string): Int64;
 begin
-  if PathExists(Path) then
+  if FHost.Exists(Path) then
     Exit(-EEXIST);
   // CreateDirectory would make the parents too
-  if not IsDirectory(TPath.GetDirectoryName(TPath.GetFullPath(Path))) then
+  if not FHost.IsDirectory(TPath.GetDirectoryName(Path)) then
     Exit(-ENOENT);
-  if not FRoots.Allows(Path) then
+  if not FHost.Allows(Path) then
     Exit(-EACCES);
   try
-    TDirectory.CreateDirectory(Path);
+    FHost.CreateDirectory(Path);
   except
     on Exception do
       Exit(-EACCES);
@@ -856,16 +887,14 @@ end;
 
 function TGuestProcess.Rename(const Source, Target: string): Int64;
 begin
-  if not PathExists(Source) then
+  if not FHost.Exists(Source) then
     Exit(-ENOENT);
-  if not FRoots.Allows(Source) or not FRoots.Allows(Target) then
+  if not FHost.Allows(Source) or not FHost.Allows(Target) then
     Exit(-EACCES);
-  if IsDirectory(Source) or IsDirectory(Target) then
+  if FHost.IsDirectory(Source) or FHost.IsDirectory(Target) then
     Unsupported('renaming a directory');
   try
-    if TFile.Exists(Target) then
-      TFile.Delete(Target);
-    TFile.Move(Source, Target);
+    FHost.Rename(Source, Target);
   except
     on Exception do
       Exit(-EACCES);
@@ -875,11 +904,11 @@ end;
 
 function TGuestProcess.SetTimes(const Path: string; Times: Int64): Int64;
 begin
-  if not PathExists(Path) then
+  if not FHost.Exists(Path) then
     Exit(-ENOENT);
-  if not FRoots.Allows(Path) then
+  if not FHost.Allows(Path) then
     Exit(-EACCES);
-  var Instant := TInstant.Now;
+  var Written := TInstant.Now.ToUnixNanos;
   if Times <> 0 then
   begin
     // The second pair is the time of the last write
@@ -887,10 +916,10 @@ begin
     if Nanos = $3FFFFFFE then
       Exit(0); // UTIME_OMIT
     if Nanos <> $3FFFFFFF then // UTIME_NOW
-      Instant := TInstant.FromUnixNanos(FMemory.Load64(Times + 16) * 1000000000 + Nanos);
+      Written := FMemory.Load64(Times + 16) * 1000000000 + Nanos;
   end;
   try
-    TFile.SetLastWriteInstant(Path, Instant);
+    FHost.SetTime(Path, Written);
   except
     on Exception do
       Exit(-EACCES);
@@ -903,9 +932,9 @@ begin
   if Path <> FPath then
   begin
     // PathAt has already put the program in the place of /proc/self/exe
-    if not PathExists(Path) then
+    if not FHost.Exists(Path) then
       Exit(-ENOENT);
-    if TFileAttribute.faSymLink in TFile.GetAttributes(Path, False) then
+    if FHost.IsLink(Path) then
       Unsupported('readlink of ' + Path);
     Exit(-EINVAL);
   end;
@@ -918,7 +947,7 @@ end;
 
 function TGuestProcess.WorkingDirectory(Address, Size: Int64): Int64;
 begin
-  var Bytes := TEncoding.UTF8.GetBytes(TDirectory.GetCurrentDirectory);
+  var Bytes := TEncoding.UTF8.GetBytes(FHost.CurrentDirectory);
   if Size < Length(Bytes) + 1 then
     Exit(-ERANGE);
   FMemory.StoreBytes(Address, Bytes, Length(Bytes));
@@ -1020,6 +1049,7 @@ begin
   Result := 0;
   case Number of
     222: Result := MapMemory(A, B, C, D, X[4]);
+    216: Result := RemapMemory(A, B, C, D);
     215: Result := UnmapMemory(A, B);
     226: Result := ProtectMemory(A, B, C);
     214: Result := Break_(A);

@@ -27,19 +27,61 @@ begin
     Assert(Output.StdoutText = 'Hello'#10);
     Assert(Output.StderrText = '');
   end;
-  CheckSame([PuyFolder + '/puy', 'run', 'tests/programs/hello.pas']);
+  CheckProgram('hello');
 end;
 
 [Test]
-procedure RunsCalculationsAndStrings;
+procedure CalculationsAndStrings;
 begin
-  CheckSame([PuyFolder + '/puy', 'run', 'tests/programs/calc.pas']);
+  CheckProgram('calc');
 end;
 
 [Test]
-procedure ReportsACompileError;
+procedure CompileError;
 begin
-  CheckSame([PuyFolder + '/puy', 'run', 'tests/programs/broken.pas']);
+  CheckProgram('broken');
+end;
+
+[Test]
+procedure Primes;
+begin
+  CheckProgram('samples/primes');
+end;
+
+[Test]
+procedure FloatingPoint;
+begin
+  CheckProgram('samples/floats');
+end;
+
+[Test]
+procedure ClassesAndCollections;
+begin
+  CheckProgram('samples/classes');
+end;
+
+[Test]
+procedure Texts;
+begin
+  CheckProgram('samples/texts');
+end;
+
+[Test]
+procedure StandardInputAndExitCode;
+begin
+  CheckProgram('samples/input');
+end;
+
+[Test]
+procedure UncaughtException;
+begin
+  CheckProgram('samples/failure');
+end;
+
+[Test]
+procedure Arrays;
+begin
+  CheckProgram('samples/life');
 end;
 
 end.

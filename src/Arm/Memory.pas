@@ -47,6 +47,8 @@ type
     procedure Map(Address, Size: Int64; Prot: Integer);
     procedure Unmap(Address, Size: Int64);
     procedure Protect(Address, Size: Int64; Prot: Integer);
+    // Moves pages with what they hold to free addresses
+    procedure Move(Source, Target, Size: Int64);
     // Whether all of these pages are mapped / free
     function IsMapped(Address, Size: Int64): Boolean;
     function IsFree(Address, Size: Int64): Boolean;
@@ -119,6 +121,22 @@ procedure TGuestMemory.Protect(Address, Size: Int64; Prot: Integer);
 begin
   for var I := Address shr 12 to LastPage(Address, Size) do
     FMarks[I] := Byte((FMarks[I] and not 7) or (Prot and 7));
+end;
+
+procedure TGuestMemory.Move(Source, Target, Size: Int64);
+begin
+  LastPage(Target, Size);
+  for var I := 0 to LastPage(Source, Size) - (Source shr 12) do
+  begin
+    var From := (Source shr 12) + I;
+    var To_ := (Target shr 12) + I;
+    if (FMarks[From] and PageImage) <> 0 then
+      raise EGuestFault.Create('a page of the program file cannot move');
+    FMarks[To_] := FMarks[From];
+    FPages[To_] := FPages[From];
+    FMarks[From] := 0;
+    FPages[From] := nil;
+  end;
 end;
 
 function TGuestMemory.IsMapped(Address, Size: Int64): Boolean;
