@@ -1287,8 +1287,28 @@ begin
   end;
   if (Size = 3) and (Quad = 0) then
     Undefined(W);
-  // CMGT, CMHI, UMAX, ADD, SUB, CMTST, CMEQ
-  if not ((Op = 6) or (Op = 16) or (Op = 17) or ((Op = 12) and U and (Size < 3))) then
+  if (Op = 20) and U and (Size < 3) then
+  begin
+    // UMAXP: the pairs of Vn, then those of Vm
+    FLow := 0;
+    FHigh := 0;
+    var Half := ((8 shl Quad) shr Size) div 2;
+    for var I := 0 to Half * 2 - 1 do
+    begin
+      var R := Rn;
+      if I >= Half then
+        R := Rm;
+      var A := Lane(R, Size, (I mod Half) * 2);
+      var B := Lane(R, Size, (I mod Half) * 2 + 1);
+      if B > A then
+        A := B;
+      SetLane(Size, I, A);
+    end;
+    Finish(Rd, Quad);
+    Exit;
+  end;
+  // CMGT, CMHI, CMHS, UMAX, ADD, SUB, CMTST, CMEQ
+  if not ((Op = 6) or ((Op = 7) and U) or (Op = 16) or (Op = 17) or ((Op = 12) and U and (Size < 3))) then
     Undefined(W);
   FLow := 0;
   FHigh := 0;
@@ -1321,6 +1341,8 @@ begin
         else
           Holds := (A and B) <> 0;
       end
+      else if Op = 7 then
+        Holds := UInt64(A) >= UInt64(B)
       else if U then
         Holds := UInt64(A) > UInt64(B)
       else

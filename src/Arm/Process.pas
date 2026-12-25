@@ -145,6 +145,7 @@ const
   ESPIPE = 29;
   EIO = 5;
   ERANGE = 34;
+  ENOSYS = 38;
   ETIMEDOUT = 110;
 
 constructor TGuestProcess.Create(
@@ -190,6 +191,7 @@ end;
 
 procedure TGuestProcess.Unsupported(const What: string);
 begin
+  FThread.Cpu.PC := FThread.Cpu.PC - 4; // the SVC
   raise EUnimplemented.Create('unimplemented: ' + What);
 end;
 
@@ -1117,6 +1119,17 @@ begin
       Result := 8;
     end;
     278: Result := Random(A, B, C);
+    // The next three are not for Puy: a C program with glibc makes them before main
+    99: Result := 0; // set_robust_list: no thread dies with a lock
+    293: Result := -ENOSYS; // rseq
+    261:
+    begin
+      // prlimit64: only the size of the stack, to read
+      if (B <> 3) or (C <> 0) then
+        Unsupported(Format('prlimit64 of resource %d', [B]));
+      FMemory.Store64(D, StackSize);
+      FMemory.Store64(D + 8, StackSize);
+    end;
   else
     Unsupported(
       Format(
