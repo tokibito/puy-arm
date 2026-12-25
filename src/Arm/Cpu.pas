@@ -26,6 +26,7 @@ type
   TCpu = class(TRefObject)
   private
     FMemory: TGuestMemory;
+    FNextFlush: Int64;
     // The result of a vector instruction before it goes to a register
     FLow: Int64;
     FHigh: Int64;
@@ -87,6 +88,8 @@ type
     constructor Create(AMemory: TGuestMemory);
     // A copy of the registers, for clone
     function Fork: TCpu;
+    // For measurements: drops the whole TLB about every so many instructions; 0: never
+    FlushEvery: Int64;
     // Runs up to Count instructions. True: it stopped behind an SVC
     function Run(Count: Integer): Boolean;
   end;
@@ -233,6 +236,7 @@ begin
   SetLength(VLow, 32);
   SetLength(VHigh, 32);
   Reservation := -1;
+  FlushEvery := StrToIntDef(GetEnvironmentVariable('TLB_FLUSH'), 0);
 end;
 
 function TCpu.Fork: TCpu;
@@ -850,12 +854,24 @@ begin
   Result := Pack(Result, Rd, Rn, 0, Offset);
 end;
 
+const
+  // Not the address of an instruction (that of one may be negative)
+  NoTarget: Int64 = 1;
+
 function TCpu.Run(Count: Integer): Boolean;
 begin
   // Locals only in the loop: a register of the VM for each
+  if (FlushEvery > 0) and (Instructions >= FNextFlush) then
+  begin
+    FMemory.FlushTlb;
+    FNextFlush := Instructions + FlushEvery;
+  end;
   var X := Self.X;
-  var Pages := FMemory.Pages;
-  var Pool := FMemory.Code;
+  var ReadTags := FMemory.ReadTags;
+  var WriteTags := FMemory.WriteTags;
+  var TlbPages := FMemory.TlbPages;
+  var ExecTags := FMemory.ExecTags;
+  var ExecPages := FMemory.ExecPages;
   var Limit := Int64(Count);
   var Done: Int64 := 0;
   var Kind := KindFlags;
@@ -865,20 +881,30 @@ begin
   while (Done < Limit) and not IsCall do
   begin
     var Base := PC and -4096;
-    if (UInt64(PC) >= UInt64(Int64(PageCount) shl 12)) or ((PC and 3) <> 0) then
+    if (PC and 3) <> 0 then
       raise EGuestFault.Create('no instruction at this address');
-    if Pool[PC shr 12] = nil then
+    var CodePage := PC shr 12;
+    var Physical: Integer;
+    if ExecTags[CodePage and TlbMask] = CodePage then
+      Physical := ExecPages[CodePage and TlbMask]
+    else
     begin
-      var Fresh: TArray<Int64> := nil;
-      SetLength(Fresh, 1025);
-      Fresh[1024] := atPAGEEND;
-      Pool[PC shr 12] := Fresh;
+      Physical := FMemory.MissExec(PC);
+      if Physical < 0 then
+        raise EGuestFault.Create('no instruction at this address');
     end;
-    var Code := Pool[PC shr 12];
+    var Pool := FMemory.Code;
+    var Code := Pool[Physical];
+    if Code = nil then
+    begin
+      SetLength(Code, 1025);
+      Code[1024] := atPAGEEND;
+      Pool[Physical] := Code;
+    end;
     // The index of the next instruction in the page; K + I instructions have run
     var I := (PC and 4095) shr 2;
     var K := Done - I;
-    var Target: Int64 := -1;
+    var Target := NoTarget;
     var Missed := False;
     try
       var Op := Code[I];
@@ -947,7 +973,14 @@ begin
                 var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
                 if (A and 7 = 0) and (A and 4095 <> 4088) then
                 begin
-                  var P := Pages[A shr 12];
+                  var Page := A shr 12;
+                  var Way := Page and TlbMask;
+                  if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then
+                  begin
+                    Missed := True;
+                    Break;
+                  end;
+                  var P := TlbPages[Way];
                   var At := (A and 4095) shr 3;
                   X[Op and 63] := P[At];
                   X[(Op shr 12) and 63] := P[At + 1];
@@ -967,7 +1000,14 @@ begin
                   var A := X[(Op shr 6) and 63] + (X[(Op shr 12) and 63] shl Integer(Op shr 24));
                   if A and 7 = 0 then
                   begin
-                    X[Op and 63] := Pages[A shr 12][(A and 4095) shr 3];
+                    var Page := A shr 12;
+                    var Way := Page and TlbMask;
+                    if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then
+                    begin
+                      Missed := True;
+                      Break;
+                    end;
+                    X[Op and 63] := TlbPages[Way][(A and 4095) shr 3];
                     Op := Code[I];
                     Continue;
                   end;
@@ -1028,7 +1068,14 @@ begin
                 var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
                 if (A and 7 = 0) and (A and 4095 <> 4088) then
                 begin
-                  var P := Pages[A shr 12];
+                  var Page := A shr 12;
+                  var Way := Page and TlbMask;
+                  if (WriteTags[Way] <> Page) and not FMemory.MissWrite(A) then
+                  begin
+                    Missed := True;
+                    Break;
+                  end;
+                  var P := TlbPages[Way];
                   var At := (A and 4095) shr 3;
                   P[At] := X[Op and 63];
                   P[At + 1] := X[(Op shr 12) and 63];
@@ -1075,7 +1122,14 @@ begin
               begin
                 // LDRB
                 var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
-                X[Op and 63] := (Pages[A shr 12][(A and 4095) shr 3] shr ((A and 7) shl 3)) and 255;
+                var Page := A shr 12;
+                var Way := Page and TlbMask;
+                if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then
+                begin
+                  Missed := True;
+                  Break;
+                end;
+                X[Op and 63] := (TlbPages[Way][(A and 4095) shr 3] shr ((A and 7) shl 3)) and 255;
                 Op := Code[I];
                 Continue;
               end;
@@ -1092,7 +1146,14 @@ begin
                 var A := X[(Op shr 6) and 63];
                 if (A and 7 = 0) and (A and 4095 <> 4088) then
                 begin
-                  var P := Pages[A shr 12];
+                  var Page := A shr 12;
+                  var Way := Page and TlbMask;
+                  if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then
+                  begin
+                    Missed := True;
+                    Break;
+                  end;
+                  var P := TlbPages[Way];
                   var At := (A and 4095) shr 3;
                   X[Op and 63] := P[At];
                   X[(Op shr 12) and 63] := P[At + 1];
@@ -1143,7 +1204,14 @@ begin
               var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
               if A and 7 = 0 then
               begin
-                X[Op and 63] := Pages[A shr 12][(A and 4095) shr 3];
+                var Page := A shr 12;
+                var Way := Page and TlbMask;
+                if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then
+                begin
+                  Missed := True;
+                  Break;
+                end;
+                X[Op and 63] := TlbPages[Way][(A and 4095) shr 3];
                 Op := Code[I];
                 Continue;
               end;
@@ -1269,8 +1337,14 @@ begin
               var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
               if A and 1 = 0 then
               begin
-                X[Op and 63] := (Pages[A shr 12][(A and 4095) shr 3] shr ((A and 6) shl 3)) and
-                    $FFFF;
+                var Page := A shr 12;
+                var Way := Page and TlbMask;
+                if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then
+                begin
+                  Missed := True;
+                  Break;
+                end;
+                X[Op and 63] := (TlbPages[Way][(A and 4095) shr 3] shr ((A and 6) shl 3)) and $FFFF;
                 Op := Code[I];
                 Continue;
               end;
@@ -1321,7 +1395,14 @@ begin
             var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
             if A and 3 = 0 then
             begin
-              X[Op and 63] := (Pages[A shr 12][(A and 4095) shr 3] shr ((A and 4) shl 3)) and Low32;
+              var Page := A shr 12;
+              var Way := Page and TlbMask;
+              if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then
+              begin
+                Missed := True;
+                Break;
+              end;
+              X[Op and 63] := (TlbPages[Way][(A and 4095) shr 3] shr ((A and 4) shl 3)) and Low32;
               Op := Code[I];
               Continue;
             end;
@@ -1346,7 +1427,14 @@ begin
             begin
               // LDRBR
               var A := X[(Op shr 6) and 63] + X[(Op shr 12) and 63];
-              X[Op and 63] := (Pages[A shr 12][(A and 4095) shr 3] shr ((A and 7) shl 3)) and 255;
+              var Page := A shr 12;
+              var Way := Page and TlbMask;
+              if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then
+              begin
+                Missed := True;
+                Break;
+              end;
+              X[Op and 63] := (TlbPages[Way][(A and 4095) shr 3] shr ((A and 7) shl 3)) and 255;
               Op := Code[I];
               Continue;
             end;
@@ -1379,7 +1467,14 @@ begin
               var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
               if (A and 7 = 0) and (A and 4095 <> 4088) then
               begin
-                var P := Pages[A shr 12];
+                var Page := A shr 12;
+                var Way := Page and TlbMask;
+                if (WriteTags[Way] <> Page) and not FMemory.MissWrite(A) then
+                begin
+                  Missed := True;
+                  Break;
+                end;
+                var P := TlbPages[Way];
                 var At := (A and 4095) shr 3;
                 P[At] := X[Op and 63];
                 P[At + 1] := X[(Op shr 12) and 63];
@@ -1589,7 +1684,14 @@ begin
           var A := X[(Op shr 6) and 63] + Integer(Op shr 24);
           if A and 7 = 0 then
           begin
-            Pages[A shr 12][(A and 4095) shr 3] := X[Op and 63];
+            var Page := A shr 12;
+            var Way := Page and TlbMask;
+            if (WriteTags[Way] <> Page) and not FMemory.MissWrite(A) then
+            begin
+              Missed := True;
+              Break;
+            end;
+            TlbPages[Way][(A and 4095) shr 3] := X[Op and 63];
             Op := Code[I];
             Continue;
           end;
@@ -1654,8 +1756,6 @@ begin
         // </generated loop>
       end;
     except
-      on ERangeError do
-        Missed := True;
       on EGuestFault do
       begin
         PC := Base + (I shl 2) - 4; // for the message
@@ -1665,7 +1765,7 @@ begin
     Done := K + I;
     if Missed then
     begin
-      // A load or store of a page that has no memory yet, or of no page at all
+      // A fault: the general code raises it
       PC := Base + (I shl 2) - 4;
       var W := FMemory.Load32(PC);
       if ((W shr 25) and 5) <> 4 then
@@ -1673,7 +1773,7 @@ begin
       LoadStore(W);
       PC := PC + 4;
     end
-    else if Target >= 0 then
+    else if Target <> NoTarget then
       PC := Target
     else
       PC := Base + (I shl 2);

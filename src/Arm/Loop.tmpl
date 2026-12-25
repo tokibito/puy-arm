@@ -9,13 +9,13 @@
 #   {NEXT}          goes on with the next instruction; it also ends each body that does not end
 #                   with a statement of its own to leave
 #   {ADDRESS}       declares A = {N} + {IMM}
-#   {WORD}          the 64-bit word of the memory that A is in
+#   {READ}, {WRITE} declares Way, the entry of the TLB for the page of A; leaves the loop at a fault
+#   {WORD}          the 64-bit word of the memory that A is in (after {READ} or {WRITE})
 #   {SLOW}          the general code for the instruction, whose word is in the operation
 #   {REDO}          the same for an operation that does not hold the word
 #
 # In the bodies Op is the operation, I the index of the next instruction in the page and K + I the
-# number of instructions so far. A page without memory raises ERangeError: the loop catches it and
-# runs the instruction with the general code.
+# number of instructions so far.
 
 @op ADDXI
 X[{D}] := X[{N}] + {IMM};
@@ -141,6 +141,7 @@ else
 {ADDRESS}
 if A and 7 = 0 then
 begin
+  {READ}
   X[{D}] := {WORD};
   {NEXT}
 end;
@@ -149,6 +150,7 @@ X[{D}] := FMemory.Load64(A);
 {ADDRESS}
 if A and 3 = 0 then
 begin
+  {READ}
   X[{D}] := ({WORD} shr ((A and 4) shl 3)) and Low32;
   {NEXT}
 end;
@@ -157,20 +159,24 @@ X[{D}] := FMemory.Load32(A);
 {ADDRESS}
 if A and 1 = 0 then
 begin
+  {READ}
   X[{D}] := ({WORD} shr ((A and 6) shl 3)) and $FFFF;
   {NEXT}
 end;
 X[{D}] := FMemory.Load16(A);
 @op LDRB
 {ADDRESS}
+{READ}
 X[{D}] := ({WORD} shr ((A and 7) shl 3)) and 255;
 @op LDRBR
 var A := X[{N}] + X[{M}];
+{READ}
 X[{D}] := ({WORD} shr ((A and 7) shl 3)) and 255;
 @op LDRXR
 var A := X[{N}] + (X[{M}] shl {IMM});
 if A and 7 = 0 then
 begin
+  {READ}
   X[{D}] := {WORD};
   {NEXT}
 end;
@@ -179,6 +185,7 @@ X[{D}] := FMemory.Load64(A);
 {ADDRESS}
 if A and 7 = 0 then
 begin
+  {WRITE}
   {WORD} := X[{D}];
   {NEXT}
 end;
@@ -196,7 +203,8 @@ FMemory.Store8(A, X[{D}]);
 {ADDRESS}
 if (A and 7 = 0) and (A and 4095 <> 4088) then
 begin
-  var P := Pages[A shr 12];
+  {READ}
+  var P := TlbPages[Way];
   var At := (A and 4095) shr 3;
   X[{D}] := P[At];
   X[{M}] := P[At + 1];
@@ -207,7 +215,8 @@ end;
 var A := X[{N}];
 if (A and 7 = 0) and (A and 4095 <> 4088) then
 begin
-  var P := Pages[A shr 12];
+  {READ}
+  var P := TlbPages[Way];
   var At := (A and 4095) shr 3;
   X[{D}] := P[At];
   X[{M}] := P[At + 1];
@@ -219,7 +228,8 @@ end;
 {ADDRESS}
 if (A and 7 = 0) and (A and 4095 <> 4088) then
 begin
-  var P := Pages[A shr 12];
+  {WRITE}
+  var P := TlbPages[Way];
   var At := (A and 4095) shr 3;
   P[At] := X[{D}];
   P[At + 1] := X[{M}];
@@ -230,7 +240,8 @@ end;
 {ADDRESS}
 if (A and 7 = 0) and (A and 4095 <> 4088) then
 begin
-  var P := Pages[A shr 12];
+  {WRITE}
+  var P := TlbPages[Way];
   var At := (A and 4095) shr 3;
   P[At] := X[{D}];
   P[At + 1] := X[{M}];

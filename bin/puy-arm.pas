@@ -145,5 +145,13 @@ begin
       )
     );
   end;
+  if Stats and (Process <> nil) then
+    WriteLn(
+      ErrOutput,
+      Format(
+        'puy-arm: TLB misses: %d loads, %d stores, %d instructions',
+        [Process.Memory.Misses[0], Process.Memory.Misses[1], Process.Memory.Misses[2]]
+      )
+    );
   Halt(Code);
 end.

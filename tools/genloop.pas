@@ -39,18 +39,32 @@ var
   Names: TArray<string>;
 
 const
-  SlowLines = 'PC := Base + (I shl 2) - 4;'#10'Slow(Op and Low32);'#10'Op := Code[I];'#10'Continue;';
-  RedoLines = 'PC := Base + (I shl 2) - 4;'#10'Slow(FMemory.Load32(PC));'#10'Op := Code[I];'#10'Continue;';
+  SlowLines =
+      'PC := Base + (I shl 2) - 4;'#10'Slow(Op and Low32);'#10'Op := Code[I];'#10'Continue;';
+  RedoLines =
+      'PC := Base + (I shl 2) - 4;'#10'Slow(FMemory.Load32(PC));'#10'Op := Code[I];'#10'Continue;';
   // K + I, the number of instructions, stays the same
   JumpLines = 'var Step := {IMM} - 1;'#10'I := I + Step;'#10'K := K - Step;'#10 +
-    'if (I and -1024 <> 0) or (K + I >= Limit) then'#10'  Break;'#10 + NextLines;
+      'if (I and -1024 <> 0) or (K + I >= Limit) then'#10'  Break;'#10 + NextLines;
+
+  // A fault leaves the loop with Missed; the instruction has changed nothing yet
+  ReadLines = 'var Page := A shr 12;'#10'var Way := Page and TlbMask;'#10 +
+      'if (ReadTags[Way] <> Page) and not FMemory.MissRead(A) then'#10'begin'#10'  Missed := True;'#10'  Break;'#10'end;';
+  WriteLines = 'var Page := A shr 12;'#10'var Way := Page and TlbMask;'#10 +
+      'if (WriteTags[Way] <> Page) and not FMemory.MissWrite(A) then'#10'begin'#10'  Missed := True;'#10'  Break;'#10'end;';
 
 function Expand(const Body: string): string;
 begin
-  Result := Body.Replace('{JUMP}', JumpLines).Replace('{SLOW}', SlowLines).Replace('{REDO}', RedoLines).Replace(
+  Result := Body.Replace('{JUMP}', JumpLines).Replace('{SLOW}', SlowLines).Replace(
+    '{REDO}',
+    RedoLines
+  ).Replace(
     '{ADDRESS}',
     'var A := X[{N}] + {IMM};'
-  ).Replace('{WORD}', 'Pages[A shr 12][(A and 4095) shr 3]').Replace('{D}', 'Op and 63').Replace(
+  ).Replace('{WORD}', 'TlbPages[Way][(A and 4095) shr 3]').Replace('{READ}', ReadLines).Replace(
+    '{WRITE}',
+    WriteLines
+  ).Replace('{D}', 'Op and 63').Replace(
     '{N}',
     '(Op shr 6) and 63'
   ).Replace('{M}', '(Op shr 12) and 63').Replace('{IMM}', 'Integer(Op shr 24)').Replace(
