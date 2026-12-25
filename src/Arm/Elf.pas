@@ -82,7 +82,7 @@ begin
     var Address := Get(Image, P + 16, 8);
     var FileSize := Get(Image, P + 32, 8);
     var MemorySize := Get(Image, P + 40, 8);
-    if (Offset < 0) or (FileSize < 0) or (Offset + FileSize > Length(Image)) or
+    if (Offset < 0) or (FileSize < 0) or ((FileSize > 0) and (Offset + FileSize > Length(Image))) or
         (FileSize > MemorySize) then
       raise EElfError.Create('a segment is outside of the file');
     if MemorySize = 0 then
